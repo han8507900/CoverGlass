@@ -1,0 +1,10 @@
+Package: com.hzy.coverglass
+Name: 双中心玻璃
+Version: 5.2.0
+Architecture: iphoneos-arm
+Description: 为通知中心与控制中心添加液态玻璃背景效果
+Maintainer: hzy
+Author: hzy
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader
+
