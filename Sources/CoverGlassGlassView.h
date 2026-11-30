@@ -2,20 +2,30 @@
 
 #import <UIKit/UIKit.h>
 
-// A reusable frosted-glass backdrop view owned by the tweak. It never handles
-// touch and is always inserted behind the real content of the host view.
+// A multi-layer frosted-glass backdrop installed behind a host control/card.
+// It combines a system material blur with a bright edge highlight, a top
+// specular band and a soft white veil to approximate the liquid-glass look on
+// iOS 17 (which lacks the native iOS 26 refraction APIs). It never handles
+// touch and is always inserted behind the host's real content.
+typedef NS_ENUM(NSInteger, CoverGlassRecipe) {
+    CoverGlassRecipeControlCenter = 0,  // MTMaterialView recipe 8 (CC modules, sheer)
+    CoverGlassRecipeNotification  = 1,  // MTMaterialView recipe 1 (notifications)
+};
+
 @interface CoverGlassGlassView : UIView
 
-// Radius of the view corner, in points. Clamped by the caller.
-@property (nonatomic, assign) CGFloat coverglass_cornerRadius;
-
-// Blur strength in the 0.0 ... 1.0 range. Rebuilds the effect when changed.
+// Blur strength in the 0.0 ... 1.0 range. Maps to material weighting.
 @property (nonatomic, assign) CGFloat coverglass_intensity;
 
-// White veil opacity layered on top of the blur, 0.0 ... 1.0.
+// Corner radius in points, set by the caller.
+@property (nonatomic, assign) CGFloat coverglass_cornerRadius;
+
+// White veil opacity, 0.0 ... 1.0.
 @property (nonatomic, assign) CGFloat coverglass_veilAlpha;
 
-+ (instancetype)coverglass_viewWithFrame:(CGRect)frame;
-- (void)coverglass_refresh;
+// Edge highlight opacity, 0.0 ... 1.0.
+@property (nonatomic, assign) CGFloat coverglass_edgeAlpha;
 
++ (instancetype)coverglass_viewWithFrame:(CGRect)frame recipe:(CoverGlassRecipe)recipe;
+- (void)coverglass_refresh;
 @end
