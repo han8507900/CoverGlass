@@ -8,12 +8,12 @@
 
 @implementation CoverGlassGlassView
 
-- (instancetype)coverglass_initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        [self coverglass_buildSubviews];
++ (instancetype)coverglass_viewWithFrame:(CGRect)frame {
+    CoverGlassGlassView *view = [[self alloc] initWithFrame:frame];
+    if (view) {
+        [view coverglass_buildSubviews];
     }
-    return self;
+    return view;
 }
 
 // A system-blur effect: no private CAFilter, no entitlement, no background work.
