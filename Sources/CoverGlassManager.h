@@ -11,10 +11,12 @@
 
 + (instancetype)coverglass_shared;
 
-// Attach (or refresh) the glass backdrop for a host view and role. Safe to
-// call repeatedly; the manager is idempotent and keeps the glass behind the
-// host's real content.
-- (void)coverglass_applyGlassToView:(UIView *)hostView role:(NSString *)role;
+// Attach (or refresh) the glass backdrop for a hooked system view and role.
+// `radius` is the real continuous corner radius reported by the system (CC
+// modules); pass 0 when unknown. Idempotent and safe to call from layout.
+- (void)coverglass_applyGlassToView:(UIView *)systemView
+                                role:(NSString *)role
+                          cornerRadius:(CGFloat)radius;
 
 // Remove any glass previously installed on the host view.
 - (void)coverglass_removeGlassFromView:(UIView *)hostView;
