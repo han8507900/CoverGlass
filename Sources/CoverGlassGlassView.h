@@ -15,7 +15,7 @@
 // White veil opacity layered on top of the blur, 0.0 ... 1.0.
 @property (nonatomic, assign) CGFloat coverglass_veilAlpha;
 
-- (instancetype)coverglass_initWithFrame:(CGRect)frame;
++ (instancetype)coverglass_viewWithFrame:(CGRect)frame;
 - (void)coverglass_refresh;
 
 @end
