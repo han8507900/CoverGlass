@@ -92,7 +92,7 @@ static NSInteger const CoverGlassViewTag = 0x474C4153; // "GLAS"
 
         CoverGlassGlassView *glass = [self coverglass_glassInView:hostView];
         if (!glass) {
-            glass = [[CoverGlassGlassView alloc] coverglass_initWithFrame:hostView.bounds];
+            glass = [CoverGlassGlassView coverglass_viewWithFrame:hostView.bounds];
             glass.tag = CoverGlassViewTag;
             glass.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                                      UIViewAutoresizingFlexibleHeight;
