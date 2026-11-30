@@ -73,8 +73,8 @@
     specular.userInteractionEnabled = NO;
     CAGradientLayer *specGrad = [CAGradientLayer layer];
     specGrad.frame = specular.bounds;
-    specGrad.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
-                        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    specGrad.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
+                        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
     specGrad.startPoint = CGPointMake(0.5, 0.0);
     specGrad.endPoint = CGPointMake(0.5, 1.0);
     [specular.layer addSublayer:specGrad];
