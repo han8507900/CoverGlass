@@ -22,6 +22,7 @@
 // platter (material) view is the rounded background we turn into glass.
 @interface CCUIContentModuleContentContainerView : UIView
 - (void)_configureModuleMaterialViewIfNecessary;
+- (void)_setContinuousCornerRadius:(double)radius ignoreSubviewClipping:(BOOL)ignore;
 @end
 
 // Notification cards in the notification center / lock screen.
