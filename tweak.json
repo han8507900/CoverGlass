@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "CoverGlass",
+  "id": "coverglass",
+  "display_name": "双中心玻璃",
+  "class_prefix": "CoverGlass",
+  "symbol_prefix": "coverglass",
+  "package": "com.hzy.coverglass",
+  "bundle": "com.apple.springboard",
+  "sdk_version": "16.5",
+  "minimum_ios": "15.0",
+  "preferences": true,
+  "slider": true,
+  "github_actions": true
+}
