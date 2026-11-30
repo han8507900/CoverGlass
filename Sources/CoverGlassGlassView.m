@@ -2,14 +2,35 @@
 #import "CoverGlassPrivate.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <QuartzCore/QuartzCore.h>
 
 @interface CoverGlassGlassView ()
-@property (nonatomic, strong) UIView *coverglass_material;      // own blur (mainly for notifications)
 @property (nonatomic, strong) UIView *coverglass_veil;          // soft white haze
 @property (nonatomic, strong) UIView *coverglass_specular;      // top highlight band
-@property (nonatomic, strong) UIView *coverglass_edge;          // directional bright rim (gradient + mask)
+@property (nonatomic, strong) UIView *coverglass_edge;          // directional bright rim
+@property (nonatomic, strong) CALayer *coverglass_backdrop;     // CABackdropLayer (live backdrop sample)
 @property (nonatomic, assign) CoverGlassRecipe coverglass_recipe;
 @end
+
+// Private CoreAnimation filter factory (CAFilter is a private class but has
+// been stable since iOS 7). Mirrors the Liquidify on-device pipeline:
+//   CAFilter *f = [NSClassFromString(@"CAFilter") filterWithName:@"gaussianBlur"];
+//   [f setValue:@(r) forKey:@"inputRadius"];
+static id coverglass_filter(NSString *name) {
+    Class cls = objc_getClass("CAFilter");
+    if (!cls) return nil;
+    if (![cls respondsToSelector:@selector(filterWithName:)]) return nil;
+    return ((id (*)(Class, SEL, id))objc_msgSend)(cls, @selector(filterWithName:), name);
+}
+
+static void coverglass_setValue(id filter, id value, NSString *key) {
+    if (!filter) return;
+    @try {
+        [filter setValue:value forKey:key];
+    } @catch (__unused NSException *e) {
+        // Filter/param not present on this iOS version; skip it.
+    }
+}
 
 @implementation CoverGlassGlassView
 
@@ -22,31 +43,77 @@
     return view;
 }
 
-// A light, translucent material. The host platter already supplies the OS
-// blur for control center, so this mainly matters for notification cards.
-- (UIView *)coverglass_makeMaterial {
-    Class mt = objc_getClass("MTMaterialView");
-    if (mt && [mt respondsToSelector:@selector(materialViewWithRecipe:configuration:)]) {
-        // Recipe 8 = ControlCenterModulesSheer (very light), 1 = Notifications.
-        NSInteger recipe = (self.coverglass_recipe == CoverGlassRecipeNotification) ? 1 : 8;
-        UIView *material = (UIView *)((id (*)(Class, SEL, NSInteger, NSInteger))objc_msgSend)(
-            mt, @selector(materialViewWithRecipe:configuration:), recipe, 1);
-        if ([material isKindOfClass:[UIView class]]) {
-            if ([material respondsToSelector:@selector(setWeighting:)]) {
-                ((void (*)(id, SEL, CGFloat))objc_msgSend)(material, @selector(setWeighting:), 0.6);
+// Build a live backdrop layer. CABackdropLayer samples whatever is behind the
+// view every frame, so the wallpaper/notification stack shows through and can
+// be warped by filters -- the core of the iOS 17 liquid-glass look.
+- (CALayer *)coverglass_makeBackdropLayer {
+    Class backdropCls = objc_getClass("CABackdropLayer");
+    CALayer *layer = nil;
+    if (backdropCls) {
+        layer = [backdropCls layer];
+    }
+    if (!layer) {
+        // Fallback: a UIVisualEffectView hosts a CABackdropLayer internally.
+        UIVisualEffectView *vev = [[UIVisualEffectView alloc]
+            initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleLight]];
+        [vev layoutIfNeeded];
+        for (UIView *sub in vev.subviews) {
+            if ([NSStringFromClass([sub class]) rangeOfString:@"Backdrop"].location != NSNotFound) {
+                for (CALayer *bl in sub.layer.sublayers) {
+                    if ([NSStringFromClass([bl class]) rangeOfString:@"Backdrop"].location != NSNotFound) {
+                        layer = bl;
+                        break;
+                    }
+                }
+                if (layer) break;
             }
-            return material;
         }
     }
-    UIBlurEffectStyle style = (self.coverglass_recipe == CoverGlassRecipeNotification)
-        ? UIBlurEffectStyleSystemThinMaterial
-        : UIBlurEffectStyleSystemUltraThinMaterial;
-    return [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
+    return layer;
+}
+
+// Install the refraction filter chain on the backdrop layer, matching the
+// Liquidify iOS 17 pipeline: gaussianBlur -> lens -> colorSaturate.
+- (void)coverglass_installFiltersOnLayer:(CALayer *)layer {
+    if (!layer) return;
+
+    // Match device scale so the sampled backdrop is sharp, not grainy.
+    @try { [layer setValue:@([UIScreen mainScreen].scale) forKey:@"scale"]; } @catch (__unused NSException *e) {}
+
+    NSMutableArray *filters = [NSMutableArray array];
+
+    // 1) Gaussian blur -- the frosted body. Radius scales with intensity.
+    id blur = coverglass_filter(@"gaussianBlur");
+    if (blur) {
+        coverglass_setValue(blur, @(MAX(1.0, self.coverglass_intensity * 18.0)), @"inputRadius");
+        coverglass_setValue(blur, @YES, @"inputNormalizeEdges");
+        [filters addObject:blur];
+    }
+
+    // 2) Lens -- refracts/bends the backdrop near edges (the "liquid" look).
+    id lens = coverglass_filter(@"lens");
+    if (lens) {
+        coverglass_setValue(lens, @(MAX(0.0, self.coverglass_intensity * 0.12)), @"inputAmount");
+        [filters addObject:lens];
+    }
+
+    // 3) Colour saturation -- keeps the refracted wallpaper vivid.
+    id sat = coverglass_filter(@"colorSaturate");
+    if (sat) {
+        coverglass_setValue(sat, @(1.35), @"inputAmount");
+        coverglass_setValue(sat, @YES, @"inputNormalizeEdges");
+        [filters addObject:sat];
+    }
+
+    if (filters.count) {
+        // `filters` is a private CALayer property -> set via KVC to compile.
+        @try { [layer setValue:filters forKey:@"filters"]; } @catch (__unused NSException *e) {}
+    }
 }
 
 // Directional rim: a vertical white gradient masked to a thin rounded-rect
-// stroke. Top edge is brightest, bottom edge faint -> reads as refracted light
-// on glass. This is what a plain layer.borderColor cannot reproduce.
+// stroke. Top edge brightest, bottom faint -> reads as refracted light on
+// glass (what a plain layer.borderColor cannot reproduce).
 - (void)coverglass_buildEdgeLayerInView:(UIView *)edge radius:(CGFloat)radius {
     edge.backgroundColor = [UIColor clearColor];
     edge.layer.sublayers = nil;
@@ -55,8 +122,8 @@
     grad.frame = edge.bounds;
     grad.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
                     (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.25].CGColor,
-                    (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
-                    (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor];
+                    (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.15].CGColor,
+                    (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.65].CGColor];
     grad.locations = @[@0.0, @0.35, @0.7, @1.0];
     grad.startPoint = CGPointMake(0.5, 0.0);
     grad.endPoint = CGPointMake(0.5, 1.0);
@@ -72,7 +139,7 @@
     mask.path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:mr].CGPath;
     mask.fillColor = [UIColor clearColor].CGColor;
     mask.strokeColor = [UIColor blackColor].CGColor;
-    mask.lineWidth = 1.5;
+    mask.lineWidth = 1.6;
     grad.mask = mask;
 }
 
@@ -82,14 +149,17 @@
     self.clipsToBounds = YES;
     self.layer.masksToBounds = YES;
 
-    UIView *material = [self coverglass_makeMaterial];
-    material.frame = self.bounds;
-    material.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    material.userInteractionEnabled = NO;
-    [self addSubview:material];
-    self.coverglass_material = material;
+    // Live, filtered backdrop (shows + refracts the real background).
+    CALayer *backdrop = [self coverglass_makeBackdropLayer];
+    if (backdrop) {
+        backdrop.frame = self.bounds;
+        backdrop.contentsScale = [UIScreen mainScreen].scale;
+        [self.layer insertSublayer:backdrop atIndex:0];
+        [self coverglass_installFiltersOnLayer:backdrop];
+        self.coverglass_backdrop = backdrop;
+    }
 
-    // Soft white veil: low alpha so the glass stays translucent.
+    // Soft white veil: low alpha so the refracted wallpaper still reads.
     UIView *veil = [[UIView alloc] initWithFrame:self.bounds];
     veil.backgroundColor = [UIColor whiteColor];
     veil.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -97,13 +167,13 @@
     [self addSubview:veil];
     self.coverglass_veil = veil;
 
-    // Top specular band: bright, fading strip at the top edge.
+    // Top specular band.
     UIView *specular = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 26)];
     specular.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     specular.userInteractionEnabled = NO;
     CAGradientLayer *specGrad = [CAGradientLayer layer];
     specGrad.frame = specular.bounds;
-    specGrad.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.45].CGColor,
+    specGrad.colors = @[(__bridge id)[UIColor colorWithWhite:1.0 alpha:0.40].CGColor,
                         (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
     specGrad.startPoint = CGPointMake(0.5, 0.0);
     specGrad.endPoint = CGPointMake(0.5, 1.0);
@@ -129,6 +199,7 @@
     [super layoutSubviews];
     self.layer.cornerRadius = self.coverglass_cornerRadius;
     if (@available(iOS 13.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.coverglass_backdrop.frame = self.bounds;
     self.coverglass_specular.layer.cornerRadius = self.coverglass_cornerRadius;
     self.coverglass_specular.frame = CGRectMake(0, 0, self.bounds.size.width, 26);
     for (CALayer *sub in self.coverglass_specular.layer.sublayers) {
@@ -143,20 +214,8 @@
     self.layer.cornerRadius = self.coverglass_cornerRadius;
     if (@available(iOS 13.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
     self.coverglass_edge.alpha = self.coverglass_edgeAlpha;
-
-    if ([self.coverglass_material respondsToSelector:@selector(setWeighting:)]) {
-        ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.coverglass_material,
-            @selector(setWeighting:), (CGFloat)fmax(0.0, fmin(1.0, self.coverglass_intensity * 0.9)));
-    } else if ([self.coverglass_material isKindOfClass:[UIVisualEffectView class]]) {
-        UIBlurEffectStyle style;
-        if (self.coverglass_intensity < 0.25)      style = UIBlurEffectStyleSystemUltraThinMaterial;
-        else if (self.coverglass_intensity < 0.5)  style = UIBlurEffectStyleSystemThinMaterial;
-        else if (self.coverglass_intensity < 0.75) style = UIBlurEffectStyleSystemMaterial;
-        else                                        style = UIBlurEffectStyleSystemThickMaterial;
-        ((UIVisualEffectView *)self.coverglass_material).effect = [UIBlurEffect effectWithStyle:style];
-    }
-
     self.coverglass_veil.alpha = (CGFloat)fmax(0.0, fmin(1.0, self.coverglass_veilAlpha));
+    [self coverglass_installFiltersOnLayer:self.coverglass_backdrop];
     [self coverglass_buildEdgeLayerInView:self.coverglass_edge radius:self.coverglass_cornerRadius];
 }
 
