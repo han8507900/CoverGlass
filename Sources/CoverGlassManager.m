@@ -9,8 +9,8 @@ NSString * const CoverGlassRoleNotificationCenter = @"notificationCenter";
 // Tag chosen to avoid collisions with system subview tags.
 static NSInteger const CoverGlassViewTag = 0x474C4153; // "GLAS"
 
-static void * const kCoverGlassRoleKey = &kCoverGlassRoleKey;
-static void * const kCoverGlassGlassKey = &kCoverGlassGlassKey;
+static char kCoverGlassRoleKey;
+static char kCoverGlassGlassKey;
 
 @interface CoverGlassManager ()
 @property (nonatomic, strong) NSHashTable *coverglass_glassViews;
@@ -50,7 +50,7 @@ static void * const kCoverGlassGlassKey = &kCoverGlassGlassKey;
     CoverGlassConfig *config = [CoverGlassConfig coverglass_shared];
     for (CoverGlassGlassView *glass in [self.coverglass_glassViews allObjects]) {
         UIView *host = glass.superview;
-        NSString *role = host ? objc_getAssociatedObject(host, kCoverGlassRoleKey) : nil;
+        NSString *role = host ? objc_getAssociatedObject(host, &kCoverGlassRoleKey) : nil;
         if (!role) continue;
         if (![self coverglass_roleEnabled:role config:config]) {
             [glass removeFromSuperview];
@@ -72,7 +72,7 @@ static void * const kCoverGlassGlassKey = &kCoverGlassGlassKey;
 }
 
 - (CoverGlassGlassView *)coverglass_glassInView:(UIView *)host {
-    id existing = objc_getAssociatedObject(host, kCoverGlassGlassKey);
+    id existing = objc_getAssociatedObject(host, &kCoverGlassGlassKey);
     if ([existing isKindOfClass:[CoverGlassGlassView class]] &&
         [(UIView *)existing superview] == host) {
         return (CoverGlassGlassView *)existing;
@@ -81,7 +81,7 @@ static void * const kCoverGlassGlassKey = &kCoverGlassGlassKey;
     for (UIView *subview in host.subviews) {
         if (subview.tag == CoverGlassViewTag &&
             [subview isKindOfClass:[CoverGlassGlassView class]]) {
-            objc_setAssociatedObject(host, kCoverGlassGlassKey, subview, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(host, &kCoverGlassGlassKey, subview, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return (CoverGlassGlassView *)subview;
         }
     }
@@ -121,11 +121,11 @@ static void * const kCoverGlassGlassKey = &kCoverGlassGlassKey;
             glass = [CoverGlassGlassView coverglass_viewWithFrame:hostView.bounds recipe:recipe];
             glass.tag = CoverGlassViewTag;
             glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            objc_setAssociatedObject(hostView, kCoverGlassGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(hostView, &kCoverGlassGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [self.coverglass_glassViews addObject:glass];
             [hostView insertSubview:glass atIndex:0];
         }
-        objc_setAssociatedObject(hostView, kCoverGlassRoleKey, role, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(hostView, &kCoverGlassRoleKey, role, OBJC_ASSOCIATION_COPY_NONATOMIC);
         glass.frame = hostView.bounds;
         [self coverglass_styleGlass:glass role:role config:config];
     });
@@ -136,7 +136,7 @@ static void * const kCoverGlassGlassKey = &kCoverGlassGlassKey;
     dispatch_async(dispatch_get_main_queue(), ^{
         CoverGlassGlassView *glass = [self coverglass_glassInView:hostView];
         [glass removeFromSuperview];
-        objc_setAssociatedObject(hostView, kCoverGlassGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(hostView, &kCoverGlassGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [self.coverglass_glassViews removeObject:glass];
     });
 }
