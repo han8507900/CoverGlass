@@ -8,6 +8,13 @@
 // every notification card into a layered frosted-glass surface. All hook
 // groups are gated by runtime symbol checks so a member rename on another iOS
 // version cannot crash SpringBoard.
+//
+// iOS 17.3.1 specifics (verified against ControlCenterUI symbols + xrkit):
+//  - A CC module's real rounded backdrop is container's _moduleMaterialView.
+//    Modules that draw their own platter have NO such ivar and are skipped,
+//    which avoids the square-backdrop artifact on standalone round buttons.
+//  - The continuous corner radius comes from _setContinuousCornerRadius:
+//    ignoreSubviewClipping:, captured and passed to the glass view.
 
 static BOOL coverglass_responds(const char *className, NSArray<NSString *> *selectors) {
     Class cls = objc_getClass(className);
@@ -23,17 +30,26 @@ static BOOL coverglass_responds(const char *className, NSArray<NSString *> *sele
 %group CoverGlassCCModules
 %hook CCUIContentModuleContentContainerView
 
+// Capture the system-assigned continuous radius and apply glass to the platter.
+- (void)_setContinuousCornerRadius:(double)radius ignoreSubviewClipping:(BOOL)ignore {
+    %orig;
+    [[CoverGlassManager coverglass_shared] coverglass_applyGlassToView:self
+                                                                   role:CoverGlassRoleControlCenter
+                                                           cornerRadius:(CGFloat)radius];
+}
+
 - (void)_configureModuleMaterialViewIfNecessary {
     %orig;
     [[CoverGlassManager coverglass_shared] coverglass_applyGlassToView:self
-                                                                   role:CoverGlassRoleControlCenter];
+                                                                   role:CoverGlassRoleControlCenter
+                                                           cornerRadius:0];
 }
 
 - (void)layoutSubviews {
     %orig;
-    // Keep the glass pinned at index 0 in case the system reordered subviews.
     [[CoverGlassManager coverglass_shared] coverglass_applyGlassToView:self
-                                                                   role:CoverGlassRoleControlCenter];
+                                                                   role:CoverGlassRoleControlCenter
+                                                           cornerRadius:0];
 }
 
 %end
@@ -47,7 +63,8 @@ static BOOL coverglass_responds(const char *className, NSArray<NSString *> *sele
 - (void)layoutSubviews {
     %orig;
     [[CoverGlassManager coverglass_shared] coverglass_applyGlassToView:self
-                                                                   role:CoverGlassRoleNotificationCenter];
+                                                                   role:CoverGlassRoleNotificationCenter
+                                                           cornerRadius:0];
 }
 
 %end
@@ -59,7 +76,8 @@ static BOOL coverglass_responds(const char *className, NSArray<NSString *> *sele
         [CoverGlassManager coverglass_shared];
 
         BOOL modulesOK = coverglass_responds("CCUIContentModuleContentContainerView",
-            @[@"_configureModuleMaterialViewIfNecessary", @"layoutSubviews"]);
+            @[@"_configureModuleMaterialViewIfNecessary", @"layoutSubviews",
+              @"_setContinuousCornerRadius:ignoreSubviewClipping:"]);
         if (modulesOK) {
             %init(CoverGlassCCModules);
         }
