@@ -1,6 +1,7 @@
 #import "CoverGlassGlassView.h"
 #import "CoverGlassPrivate.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 @interface CoverGlassGlassView ()
 @property (nonatomic, strong) UIView *coverglass_material;      // MTMaterialView or UIVisualEffectView fallback
