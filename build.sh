@@ -15,8 +15,6 @@ for scheme in "$@"; do
     esac
 done
 
-# The CI workflow calls `sh build.sh rootless`. Also emit a roothide build so
-# the same artifact covers Roothide hidden-root jailbreaks (e.g. Relaxin).
 has_rootless=0
 has_roothide=0
 for scheme in "$@"; do
@@ -34,8 +32,6 @@ for scheme in "$@"; do
     printf '\nBuilding %s\n' "$scheme"
     make clean THEOS_PACKAGE_SCHEME="$package_scheme"
     make package THEOS_PACKAGE_SCHEME="$package_scheme"
-    # Keep every variant in packages/ root so the CI artifact glob
-    # ./packages/*.deb picks them all up; disambiguate by filename suffix.
     for deb in packages/*.deb; do
         [ -e "$deb" ] || continue
         case "$deb" in

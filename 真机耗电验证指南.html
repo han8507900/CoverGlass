@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PowerProbe 真机耗电验证指南</title>
+<style>
+:root{--bg:#fafafa;--card:#fff;--ink:#1a1a1a;--sub:#666;--line:#e5e5e5;--accent:#0090ff;--warn:#b25e09}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:27px;margin:0 0 6px}
+h2{font-size:18px;margin:34px 0 12px;padding-left:10px;border-left:4px solid var(--accent)}
+h3{font-size:15px;margin:20px 0 8px}
+.meta{color:var(--sub);font-size:13px;margin-bottom:26px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 22px;margin-bottom:16px}
+ol,ul{margin:8px 0;padding-left:22px}
+li{margin:6px 0}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#f2f4f7;padding:1px 6px;border-radius:5px;font-size:12.5px}
+.path{display:block;background:#0f172a;color:#7ee0ff;padding:10px 14px;border-radius:8px;font-family:ui-monospace,Menlo,monospace;font-size:12px;margin:8px 0;word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line)}
+th{background:#f5f5f5;color:var(--sub);font-weight:600}
+tr:last-child td{border-bottom:none}
+.warn{background:#fff8e6;border:1px solid #ffe0a3;border-radius:10px;padding:14px 16px;color:#7a5b00;font-size:13px;margin:14px 0}
+.warn b{color:#5c4300}
+.step{display:flex;gap:12px;align-items:flex-start;margin:10px 0}
+.step .n{flex:none;width:26px;height:26px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
+.tag{display:inline-block;padding:2px 9px;border-radius:20px;font-size:12px;font-weight:600;color:#fff}
+.t-base{background:#e5484d}.t-l1{background:#f5a524}.t-l2{background:#30a46c}.t-l3{background:#0090ff}
+.q{background:#eef6ff;border:1px solid #cfe6ff;border-radius:10px;padding:12px 16px;font-size:13px;color:#0a4d80}
+</style></head><body>
+<div class="wrap">
+<h1>PowerProbe 真机耗电验证指南</h1>
+<div class="meta">用于验证抖音优化省电补丁的实际效果 · 适用 iPhone 15 Pro / iOS 17.3.1 / Relaxin 隐根 · 探针版本 5.2.0</div>
+
+<div class="warn"><b>先理解一个硬事实：</b>iOS 的耗电统计只到 App 粒度，插件注入在抖音进程里，系统把它的耗电全算在"抖音"头上，<b>没有任何接口能单独读出"插件耗了多少电"</b>。所以本探针测的是<b>抖音进程的总 CPU 时间</b>，通过 A/B 差值反推补丁贡献——这是唯一可靠的量化方式。</div>
+
+<h2>一、为什么测 CPU 而不是电量百分比</h2>
+<div class="card">
+<table>
+<tr><th>指标</th><th>能否反映插件耗电</th><th>问题</th></tr>
+<tr><td>系统电池百分比</td><td>弱</td><td>5% 粒度、受温度/电池老化影响、按天累计不按会话</td></tr>
+<tr><td>系统"电池"里的抖音占比</td><td>中</td><td>按 App 累计，无法按"这次 10 分钟"分段，且滞后</td></tr>
+<tr><td><b>进程 CPU 时间</b>（本方案）</td><td><b>强</b></td><td>精度微秒级、按会话分段、对定时器频率和渲染负载极敏感——正好命中补丁改动点</td></tr>
+</table>
+<div class="gloss" style="color:var(--sub);font-size:12px;margin-top:10px">局限：屏幕、GPU、网络调制解调器功耗不计入 CPU 时间。但对"JS 每 1.2 秒扫描 → 6 秒""关玻璃渲染"这类改动，CPU 差值就是主要收益来源。</div>
+</div>
+
+<h2>二、探针是什么、会不会干扰测试</h2>
+<div class="card">
+<ul>
+<li>一个只注入抖音的极轻 tweak，<b>不 hook 任何抖音业务方法</b>，不碰 UI、不改功能。</li>
+<li>每 3 秒用 mach 层 <code>task_info()</code> 读一次进程累计 CPU 时间和内存，追加一行到日志。</li>
+<li>自身开销约 <b>0.1% CPU</b>，且在四个版本里都存在，作为常量被差值抵消，不影响 A/B 公平性。</li>
+<li><b>自动识别</b>当前加载的是哪个版本（读 dylib 特征串），写入日志的 <code>version</code> 字段，你无需手动打标签。</li>
+</ul>
+</div>
+
+<h2>三、安装与准备</h2>
+<div class="card">
+<div class="step"><div class="n">1</div><div>用 Filza 或 Sileo 安装 <code>com.hzy.powerprobe</code> 的 <b>roothide</b> 版 deb（你的 Relaxin 隐根设备用这个）。</div></div>
+<div class="step"><div class="n">2</div><div>Respring 一次，让注入生效。</div></div>
+<div class="step"><div class="n">3</div><div>打开抖音一次再彻底杀掉后台——这一步让探针生成 session、验证日志能写出来。</div></div>
+<div class="step"><div class="n">4</div><div>确认日志文件存在（路径见下一节）。存在即可开始正式测试。</div></div>
+</div>
+
+<h2>四、日志文件在哪</h2>
+<div class="card">
+<p>写在抖音自己的沙盒里，Filza → 应用 → 抖音 → App 容器 → <code>Documents/PowerProbe/</code>，文件是 <code>sessions.jsonl</code>：</p>
+<span class="path">/var/mobile/Containers/Data/Application/&lt;抖音UUID&gt;/Documents/PowerProbe/sessions.jsonl</span>
+<p>每行是一条采样记录，长这样：</p>
+<span class="path">{"session":"1733…-baseline","version":"baseline","ts":1733…,"fg":1,"cpu_ms":88,"user_us":…,"sys_us":…,"rss_mb":182.4}</span>
+<ul>
+<li><code>version</code>：探针自动识别的版本（baseline / L1 / L2 / L3）</li>
+<li><code>fg</code>：1=前台，0=后台（报告只统计前台）</li>
+<li><code>cpu_ms</code>：这个 3 秒窗口消耗的 CPU 毫秒数</li>
+<li><code>session</code>：每次抖音启动生成一次，换版本杀后台重开即产生新会话</li>
+</ul>
+<div class="warn"><b>导出：</b>测完四组后，用 Filza 长按 <code>sessions.jsonl</code> → 共享/发送，传到电脑发给我；或 AirDrop / 微信文件传输助手发到电脑。</div>
+</div>
+
+<h2>五、正式测试流程（四组）</h2>
+<div class="card">
+<p>变量只保留抖音优化一个版本，其他插件（DySkin / DYYY）状态保持你日常使用的固定状态，全程不要动。</p>
+<table>
+<thead><tr><th>顺序</th><th>装哪个 dylib</th><th>日志 version 应为</th><th>操作</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>原版（未 patch）</td><td><span class="tag t-base">baseline</span></td><td>杀后台→开抖音→固定场景 10 分钟→杀后台</td></tr>
+<tr><td>2</td><td>L1 探针版（仅降轮询）</td><td><span class="tag t-l1">L1</span></td><td>同上</td></tr>
+<tr><td>3</td><td>L2 省电版（+关玻璃）</td><td><span class="tag t-l2">L2</span></td><td>同上</td></tr>
+<tr><td>4</td><td>L3 完全版（+切远程）</td><td><span class="tag t-l3">L3</span></td><td>同上</td></tr>
+</tbody>
+</table>
+<h3>关键：固定场景</h3>
+<ul>
+<li>每组做一样的事：比如"推荐流自动播放 10 分钟"，别一会儿刷视频一会儿聊天。</li>
+<li>屏幕亮度、音量、网络（Wi-Fi/蜂窝）保持一致。</li>
+<li>不要锁屏、不要切后台做别的事（切了那段会被标 fg=0 自动排除，但时长会变短）。</li>
+<li>每组建议跑 <b>2–3 次</b>取平均，抵消抖动。</li>
+</ul>
+<div class="warn"><b>换版本必须杀后台重开：</b>只在完全杀死抖音后替换 dylib，再重新打开。否则探针不会生成新 session，版本也识别不出来。</div>
+</div>
+
+<h2>六、生成对比报告</h2>
+<div class="card">
+<p>把导出的 <code>sessions.jsonl</code> 发给我即可，我来跑分析。如果你想自己跑：</p>
+<span class="path">python analyze_power.py sessions.jsonl 耗电对比报告.html</span>
+<p>报告会给出：每个版本的 CPU 占用率、CPU 秒/分钟、平均内存、相对基线的节省百分比，以及柱状图。</p>
+<div class="q"><b>判读：</b>CPU 占用率越低越省电。若 baseline 30%、L3 10%，说明最终省电版把抖音进程的 CPU 开销降了约 2/3——这部分就是补丁的实际贡献。若某组异常高，说明该版本有问题，可单独回退。</div>
+</div>
+
+<h2>七、测试完的清理</h2>
+<div class="card">
+<ul>
+<li>验证通过后，可卸载探针 <code>com.hzy.powerprobe</code>（它只是测量工具，不含任何优化），避免长期多一层注入。</li>
+<li>保留你选定的抖音优化版本即可。日志想留档就把 <code>sessions.jsonl</code> 复制到电脑。</li>
+<li>若某版本出问题，用之前的 <code>device_ab_switch.sh use-orig</code> 一键回退原版 dylib。</li>
+</ul>
+</div>
+
+<h2>八、边界说明</h2>
+<div class="card">
+<ul>
+<li>本方案量化的是 CPU 开销差异，不是毫安时（mAh）。iOS 不向第三方开放进程级 mAh 统计。</li>
+<li>玻璃效果的视觉收益与耗电是取舍关系：L2/L3 关掉玻璃后 CPU 明显下降，但评论区/双击面板的玻璃特效会消失，DySkin 只覆盖个人页和消息页，不补这些位置。</li>
+<li>如果实测发现 L2→L3 的 CPU 差异很小，说明"切远程配置"几乎不耗电，它的价值主要是隐私/可控性，而非省电。</li>
+</ul>
+</div>
+</div></body></html>
