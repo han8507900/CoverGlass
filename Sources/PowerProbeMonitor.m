@@ -16,21 +16,33 @@ static uint64_t  powerprobe_lastUser    = 0;
 static uint64_t  powerprobe_lastSystem  = 0;
 static BOOL      powerprobe_hasLast     = NO;
 
+// ARC 下 dispatch_source 必须被强引用持有，否则 block 结束后 timer 被释放，
+// 采样只触发一次就停止。用 static 全局持有确保整个进程生命周期有效。
+static dispatch_source_t powerprobe_timer = nil;
+static dispatch_queue_t  powerprobe_queue = nil;
+
+// 版本识别诊断计数
+static NSUInteger powerprobe_scannedDylibs = 0;
+static BOOL       powerprobe_markerFound   = NO;
+
 NSString *powerprobe_detectVersion(void) {
     uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; i++) {
         const char *cname = _dyld_get_image_name(i);
         if (!cname) continue;
         NSString *path = [NSString stringWithUTF8String:cname];
-        if ([path rangeOfString:@"DynamicLibraries"].location == NSNotFound) continue;
+        // roothide 隐根下 dylib 路径可能不含 "DynamicLibraries"，只按扩展名筛选
+        if ([path rangeOfString:@".dylib"].location == NSNotFound) continue;
 
         NSData *data = [NSData dataWithContentsOfFile:path];
         if (!data || data.length < 100) continue;
+        powerprobe_scannedDylibs++;
         NSRange all = NSMakeRange(0, data.length);
         if ([data rangeOfData:[powerprobe_markerPoll dataUsingEncoding:NSUTF8StringEncoding]
                       options:0 range:all].location == NSNotFound) {
             continue;  // 不是抖音优化 dylib
         }
+        powerprobe_markerFound = YES;
 
         BOOL poll6k = [data rangeOfData:[powerprobe_markerPollPatched dataUsingEncoding:NSUTF8StringEncoding]
                                 options:0 range:all].location != NSNotFound;
@@ -123,20 +135,24 @@ static void powerprobe_sample(void) {
             }];
 
         NSString *start = [NSString stringWithFormat:
-            @"{\"session\":\"%@\",\"event\":\"start\",\"version\":\"%@\",\"ts\":%lld}",
-            powerprobe_sessionId, powerprobe_version, tsms];
+            @"{\"session\":\"%@\",\"event\":\"start\",\"version\":\"%@\",\"ts\":%lld,\"scanned\":%lu,\"marker\":%d}",
+            powerprobe_sessionId, powerprobe_version, tsms,
+            (unsigned long)powerprobe_scannedDylibs, powerprobe_markerFound ? 1 : 0];
         powerprobe_appendLine(start);
-        NSLog(@"[PowerProbe] session=%@ version=%@ log=%@", powerprobe_sessionId, powerprobe_version, powerprobe_logFile);
+        NSLog(@"[PowerProbe] session=%@ version=%@ scanned=%lu marker=%d log=%@",
+              powerprobe_sessionId, powerprobe_version,
+              (unsigned long)powerprobe_scannedDylibs, powerprobe_markerFound ? 1 : 0,
+              powerprobe_logFile);
 
-        dispatch_queue_t q = dispatch_queue_create("com.hzy.powerprobe.sampler", DISPATCH_QUEUE_SERIAL);
-        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-        dispatch_source_set_timer(timer, DISPATCH_TIME_NOW,
+        powerprobe_queue = dispatch_queue_create("com.hzy.powerprobe.sampler", DISPATCH_QUEUE_SERIAL);
+        powerprobe_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, powerprobe_queue);
+        dispatch_source_set_timer(powerprobe_timer, DISPATCH_TIME_NOW,
             (uint64_t)(powerprobe_sampleInterval * NSEC_PER_SEC),
             (uint64_t)(0.5 * NSEC_PER_SEC));
-        dispatch_source_set_event_handler(timer, ^{
+        dispatch_source_set_event_handler(powerprobe_timer, ^{
             @autoreleasepool { powerprobe_sample(); }
         });
-        dispatch_resume(timer);
+        dispatch_resume(powerprobe_timer);
     });
 }
 

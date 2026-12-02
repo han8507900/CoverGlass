@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PowerProbe 耗电对比报告</title>
+<style>
+:root{--bg:#fafafa;--card:#fff;--ink:#1a1a1a;--sub:#666;--line:#e5e5e5;--accent:#0090ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:32px 20px 60px}
+h1{font-size:26px;margin:0 0 6px}
+h2{font-size:18px;margin:32px 0 12px;padding-left:10px;border-left:4px solid var(--accent)}
+.meta{color:var(--sub);font-size:13px;margin-bottom:24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:16px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line)}
+th{background:#f5f5f5;color:var(--sub);font-weight:600}
+tr:last-child td{border-bottom:none}
+td.num{font-variant-numeric:tabular-nums;font-weight:600}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--sub)}
+.badge{display:inline-block;padding:2px 9px;border-radius:20px;font-size:12px;font-weight:600;color:#fff}
+.b-baseline{background:#e5484d}.b-L1{background:#f5a524}.b-L2{background:#30a46c}.b-L3{background:#0090ff}.b-unknown{background:#888}
+.good{color:#30a46c;font-weight:700}.bad{color:#e5484d;font-weight:700}
+.note{background:#fff8e6;border:1px solid #ffe0a3;border-radius:10px;padding:14px 16px;color:#7a5b00;font-size:13px}
+.note b{color:#5c4300}
+svg{display:block;max-width:100%;height:auto}
+.barnum{font-size:13px;font-weight:700;fill:#1a1a1a}
+.barsave{font-size:12px;font-weight:600;fill:#30a46c}
+.barlabel{font-size:13px;fill:#555;font-weight:600}
+.gloss{color:var(--sub);font-size:12px;margin-top:8px}
+</style></head><body>
+<div class="wrap">
+<h1>PowerProbe 耗电对比报告</h1>
+<div class="meta">生成时间 2026-12-02 15:22 · 数据源 sessions.jsonl · 采样间隔 3s · 仅统计前台</div>
+
+<div class="note"><b>指标口径：</b>CPU 占用率 = 抖音进程前台期间消耗的 CPU 时间 ÷ 前台时长（单核等效，多核可 &gt;100%）。
+该值包含抖音自身 + 全部注入 tweak，因此 <b>A/B 差值即为省电补丁的实际贡献</b>。屏幕、网络、GPU 等功耗不在此指标内。</div>
+
+<h2>版本聚合对比</h2>
+<div class="card">
+<table><thead><tr><th>版本</th><th>会话数</th><th>CPU 秒/分钟</th><th>CPU 占用率</th><th>平均内存 MB</th><th>相对基线节省</th></tr></thead>
+<tbody><tr><td><span class='badge b-unknown'>unknown</span></td><td>7</td><td>0.0</td><td class='num'>0.0%</td><td>474</td><td>—</td></tr></tbody></table>
+<div class="gloss">baseline = 原版抖音优化；L1 = 仅降轮询；L2 = +关玻璃；L3 = +切远程（最终省电版）</div>
+</div>
+
+<h2>CPU 占用率可视化</h2>
+<div class="card">
+<svg viewBox="0 0 560 285" width="560">
+<line x1="40" y1="240" x2="540" y2="240" stroke="#ccc"/>
+<rect x='60' y='240.0' width='110' height='0.0' rx='6' fill='#8b8b8b'/><text x='115.0' y='232.0' text-anchor='middle' class='barnum'>0.0%</text><text x='115.0' y='214.0' text-anchor='middle' class='barsave'></text><text x='115.0' y='262' text-anchor='middle' class='barlabel'>unknown</text>
+</svg>
+</div>
+
+<h2>各会话明细</h2>
+<div class="card">
+<table><thead><tr><th>会话 ID</th><th>版本</th><th>前台时长</th><th>样本</th><th>CPU 秒</th><th>CPU 占用率</th><th>内存 均值/峰值 MB</th></tr></thead>
+<tbody><tr><td class='mono'>1796190483541-unknown</td><td><span class='badge b-unknown'>unknown</span></td><td>3 秒</td><td>1</td><td>0.0</td><td class='num'>0.0%</td><td>485 / 485</td></tr><tr><td class='mono'>1796190590964-unknown</td><td><span class='badge b-unknown'>unknown</span></td><td>3 秒</td><td>1</td><td>0.0</td><td class='num'>0.0%</td><td>480 / 480</td></tr><tr><td class='mono'>1796192437205-unknown</td><td><span class='badge b-unknown'>unknown</span></td><td>3 秒</td><td>1</td><td>0.0</td><td class='num'>0.0%</td><td>470 / 470</td></tr><tr><td class='mono'>1796194230773-unknown</td><td><span class='badge b-unknown'>unknown</span></td><td>3 秒</td><td>1</td><td>0.0</td><td class='num'>0.0%</td><td>464 / 464</td></tr><tr><td class='mono'>1796194240801-unknown</td><td><span class='badge b-unknown'>unknown</span></td><td>3 秒</td><td>1</td><td>0.0</td><td class='num'>0.0%</td><td>491 / 491</td></tr><tr><td class='mono'>1796195131107-unknown</td><td><span class='badge b-unknown'>unknown</span></td><td>3 秒</td><td>1</td><td>0.0</td><td class='num'>0.0%</td><td>471 / 471</td></tr><tr><td class='mono'>1796196047305-unknown</td><td><span class='badge b-unknown'>unknown</span></td><td>3 秒</td><td>1</td><td>0.0</td><td class='num'>0.0%</td><td>456 / 456</td></tr></tbody></table>
+</div>
+
+<div class="note"><b>测试建议：</b>每个版本在相同场景下（如同样刷 10 分钟推荐流）测 2–3 次取平均；
+切换版本后务必杀掉抖音后台重开，让探针生成新 session。电量百分比变化慢，请以 CPU 占用率差值为准。</div>
+</div></body></html>
