@@ -1,0 +1,65 @@
+name: Build CarWithin with Shortcuts support
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [carwithin-shortcuts]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      # MFi 身份不进仓库：从官方 1.0.7 IPA 提取后注入工程。
+      - name: Fetch MFi identity from official IPA
+        run: |
+          mkdir -p /tmp/cw-identity App/BundledIdentity
+          IPA_URL="https://github.com/xmz28/CarWithin/releases/download/v1.0.7/CarWithin-1.0.7-unsigned.ipa"
+          curl -fL --retry 3 -o /tmp/cw-identity/official.ipa "$IPA_URL"
+          python3 - <<'PY'
+          import zipfile, shutil, os
+          z = zipfile.ZipFile('/tmp/cw-identity/official.ipa')
+          out = 'App/BundledIdentity'
+          for f in ['certificate.p7b', 'leaf.cer', 'private.x963']:
+              data = z.read('Payload/TDSCarKit.app/' + f)
+              open(os.path.join(out, f), 'wb').write(data)
+              print('injected', f, len(data))
+          PY
+
+      - name: Generate Xcode project
+        run: python3 Tools/generate_project.py
+
+      - name: Build unsigned iphoneos app
+        run: |
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/shortcut \
+            CODE_SIGNING_ALLOWED=NO \
+            TDS_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP="build/shortcut/Build/Products/Release-iphoneos/TDSCarKit.app"
+          test -d "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -q -r CarWithin-shortcuts-unsigned.ipa Payload
+          shasum -a 256 CarWithin-shortcuts-unsigned.ipa > SHA256SUMS.txt
+          ls -lh CarWithin-shortcuts-unsigned.ipa
+          cat SHA256SUMS.txt
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-shortcuts-unsigned
+          path: |
+            CarWithin-shortcuts-unsigned.ipa
+            SHA256SUMS.txt
+          retention-days: 30
