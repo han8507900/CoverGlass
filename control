@@ -1,10 +1,9 @@
-Package: com.hzy.coverglass
-Name: 双中心玻璃
+Package: com.hzy.feedprobe
+Name: 抖音Feed诊断探针
 Version: 5.2.0
 Architecture: iphoneos-arm
-Description: 为通知中心与控制中心添加液态玻璃背景效果
+Description: 只读记录抖音 feed 上滑翻页与数据加载链路，诊断刷不出新视频的问题，不改变任何抖音行为
 Maintainer: hzy
 Author: hzy
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader
-
+Depends: mobilesubstrate
