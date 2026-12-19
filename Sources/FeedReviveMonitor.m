@@ -1,5 +1,6 @@
 #import "FeedReviveMonitor.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <UIKit/UIKit.h>
 
 // 在 FeedRevivePaths.m 中定义
@@ -160,10 +161,12 @@ static void fr_revive(UIScrollView *sv, FRState *st) {
     }
     NSString *cls = target ? NSStringFromClass([target class]) : @"(none)";
     BOOL ok = NO;
-    if (target && [target respondsToSelector:NSSelectorFromString(@"loadMoreListData")]) {
+    SEL sel = NSSelectorFromString(@"loadMoreListData");
+    if (target && [target respondsToSelector:sel]) {
         @try {
-            // 无参 performSelector：编译器不检查签名，运行时若方法无参则安全
-            [target performSelector:NSSelectorFromString(@"loadMoreListData")];
+            // 无参 void 方法：用 objc_msgSend 直接调用，既绕过 ARC 的
+            // performSelector-leaks 警告，也避免构造任何参数。
+            ((void (*)(id, SEL))objc_msgSend)(target, sel);
             ok = YES;
         } @catch (NSException *e) {
             fr_log(@"call_exception", @{@"name": e.name ?: @"?", @"reason": e.reason ?: @"?"});
