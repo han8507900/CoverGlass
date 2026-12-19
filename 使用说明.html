@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FeedRevive 使用说明</title>
+<title>FeedRevive v45 探测版 · 使用说明</title>
 <style>
   :root{--bg:#0f1115;--card:#1a1d24;--line:#2a2e38;--txt:#e8eaed;--sub:#9aa0ab;--acc:#5ee0a0;--warn:#ffb454;--red:#ff6b6b}
   *{box-sizing:border-box}
@@ -26,61 +26,52 @@
   .ok{color:var(--acc)} .warn{color:var(--warn)} .red{color:var(--red)}
   ul{margin:6px 0;padding-left:22px}
   .small{color:var(--sub);font-size:13px}
+  .banner{background:#3d2e15;border:1px solid #6a501f;border-radius:10px;padding:12px 16px;margin:14px 0;color:#ffd9a0}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>FeedRevive · 抖音断流自愈</h1>
-  <p class="lead">解决"过滤吃空后一直播第一个视频、上滑没新视频"的问题 —— 保留 1 万赞过滤，不再卡死。</p>
+  <h1>FeedRevive v45 · 运行时探测版</h1>
+  <p class="lead">上一版靠静态猜方法名失败了。这一版<b>不再补拉、不改任何行为</b>，只在你手机上把抖音真实的"加载更多"地图 dump 出来 —— 拿到它才能精准修复断流。</p>
 
-  <h2>它做了什么</h2>
-  <div class="card">
-    你的抖音推荐流被过滤到只剩 1~2 条时，滑到底却不再加载下一页，就永久卡住。FeedRevive 检测到"<b>滑到底 + 数据连续 2.5 秒不增长</b>"，就调用抖音自己的加载方法补一页，直到能正常刷下去。<b>它不改过滤规则</b>，你那套 1 万赞过滤照常生效。
+  <div class="banner">
+    <b>和上一版的关键区别：</b>这版<b>绝对不会调用抖音的任何方法</b>，只做只读反射记录。如果说上一版是"试着修"，这版就是"先拍张 X 光片"。所以即使装上，抖音的行为也完全不变。
   </div>
 
-  <h2>安全设计 <span class="tag safe">不会让抖音崩溃</span></h2>
+  <h2>它会采集什么 <span class="tag safe">只读 · 不改行为</span></h2>
   <div class="card">
-    <table>
-      <tr><th>保护措施</th><th>说明</th></tr>
-      <tr><td>只 hook 系统类</td><td>hook 的是 UIScrollView / UICollectionView / UITableView，且都是"先执行原逻辑再记录"，不碰抖音私有方法</td></tr>
-      <tr><td>无参调用</td><td>只调用抖音的 <code>loadMoreListData</code>（无参数方法），不构造任何 block，避免签名错误</td></tr>
-      <tr><td>动态反射 + 白名单</td><td>运行时才去找目标对象，且必须类名含 Feed/Paging/Recommend 等关键词才调用；找不到就只记日志，绝不瞎调</td></tr>
-      <tr><td>异常保护</td><td>所有反射/调用全程 @try/@catch，任何异常都被吞掉，不影响抖音</td></tr>
-      <tr><td>三重限流</td><td>间隔≥4 秒、单次卡死最多 12 次、只认主 feed 类名（不碰评论/搜索页）</td></tr>
-      <tr><td>只注入抖音</td><td>Filter 限定 com.ss.iphone.ugc.Aweme，其它 App 完全不受影响</td></tr>
-    </table>
+    <ul>
+      <li>抖音里所有类名含 Feed / Paging / Recommend / Manager 的类，以及它们<b>"加载更多 / 翻页 / 刷新"相关方法的完整名字和参数个数</b></li>
+      <li>这些类里哪些有 <code>sharedInstance</code> 之类的单例入口</li>
+      <li>从你的推荐流界面能摸到的<b>对象图</b>（视图 → 控制器 → 各种管理器），以及每个对象响应哪些加载方法</li>
+    </ul>
+    <p class="small">采集只在首次进入推荐流时做一次，之后不再重复，对刷视频几乎无影响。</p>
   </div>
 
   <h2>安装</h2>
   <div class="card">
-    <div class="step"><div class="num">1</div><div>把 <code>com.hzy.feedrevive_*_roothide.deb</code> 传到手机。你的 Relaxin 隐根设备<b>必须装 roothide 版</b>。</div></div>
-    <div class="step"><div class="num">2</div><div>用 Sileo / Filza 安装，确认 ElleKit 已启用。</div></div>
-    <div class="step"><div class="num">3</div><div><b>彻底杀掉抖音后台</b>（上滑关掉），再重新打开。必须做，否则 tweak 没注入。</div></div>
+    <div class="step"><div class="num">1</div><div><b>先把上一版 FeedRevive 卸掉/移除注入</b>（它无效还白 hook 滚动）。</div></div>
+    <div class="step"><div class="num">2</div><div>装这个 v45 roothide 版，或把你提取的 dylib 注入抖音。你的 Relaxin 隐根设备<b>必须用 roothide/arm64e 版</b>。</div></div>
+    <div class="step"><div class="num">3</div><div><b>彻底杀掉抖音后台</b>再重开，进到推荐流（第一个视频出现即可，不用等卡）。</div></div>
   </div>
 
-  <h2>验证是否生效</h2>
+  <h2>导出日志发我</h2>
   <div class="card">
-    <p>正常刷抖音即可。<b>故意刷到卡住</b>，停留几秒——如果它自己恢复了、能继续往下滑，说明自愈成功。</p>
-    <p class="small">想看内部日志：Filza 进抖音容器 <code>Documents/FeedRevive/revive.jsonl</code>。里面每条 <code>revive</code> 记录了一次补拉，<code>ok:true</code> 表示调用成功；<code>recovered</code> 表示数据恢复。把这个文件发我，我能判断反射找得准不准。</p>
-    <table>
-      <tr><th>日志事件</th><th>含义</th></tr>
-      <tr><td class="ok">revive ok=true</td><td>成功调用补拉</td></tr>
-      <tr><td class="warn">revive ok=false target=(none)</td><td>没找到可调用目标——把日志发我，我换一个 selector 目标</td></tr>
-      <tr><td class="ok">recovered</td><td>数据恢复，自愈成功</td></tr>
-      <tr><td class="red">giveup</td><td>补拉 12 次仍无效，说明拉回的数据也被过滤光了，需要调过滤阈值</td></tr>
-    </table>
+    <div class="step"><div class="num">1</div><div>正常刷几下抖音，然后去 Filza：抖音容器 <code>Documents/FeedRevive/scan.jsonl</code></div></div>
+    <div class="step"><div class="num">2</div><div>把 <code>scan.jsonl</code> 发我（这个文件可能比较大，正常，直接发）。</div></div>
+    <div class="step"><div class="num">3</div><div>我拿到后能看出真正的翻页对象和方法签名，再做一版<b>精准补拉</b>，这次不是猜的。</div></div>
+    <p class="small">同目录还有个 <code>revive.jsonl</code>，只记录断流检测，可发可不发，主要看 <code>scan.jsonl</code>。</p>
   </div>
 
-  <h2>如果没效果 / 想回退</h2>
+  <h2>回退</h2>
   <div class="card">
     <ul>
-      <li>直接在 Sileo/Filza 卸载 FeedRevive 即可，抖音立刻恢复原状，无任何残留。</li>
-      <li>如果日志显示 <code>ok=false</code>，说明反射目标选错了——<b>这不是崩溃，只是没生效</b>，把日志发我调整目标即可。</li>
-      <li>如果显示 <code>giveup</code>，说明补拉回来的视频也全被过滤掉了，那只能降低 DYYY 阈值（比如 5000），这是过滤规则本身的取舍。</li>
+      <li>卸载 / 移除注入即可，抖音立刻恢复原状，无残留。</li>
+      <li>这版不改任何行为，所以卸载前后抖音表现应当一致。</li>
     </ul>
   </div>
 
-  <p class="small" style="margin-top:24px;text-align:center">FeedRevive · com.hzy.feedrevive · 仅注入抖音 · 不上传任何数据</p>
+  <p class="small" style="margin-top:24px;text-align:center">FeedRevive v45 · com.hzy.feedrevive · 仅注入抖音 · 不上传任何数据</p>
 </div>
 </body>
 </html>
