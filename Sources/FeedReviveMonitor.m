@@ -5,46 +5,25 @@
 
 // 在 FeedRevivePaths.m 中定义
 NSString *feedrevive_logPath(void);
+NSString *feedrevive_scanPath(void);
 
 // ============================================================
-// FeedRevive —— feed 断流自愈
-// 抖音建议流被过滤吃空后，列表只剩 1~2 条，滑到底却不再请求下一页。
-// 本 tweak 检测到"滑到底 + 数据量不再增长"后，用运行时反射找到
-// 抖音自己的 loadMoreListData（无参方法）并调用，补拉下一页。
-//
-// 安全原则：
-//  1) 只认主 feed 类名白名单，不碰评论/搜索等其它列表
-//  2) 只调用无参 selector（performSelector），不构造任何 block 参数
-//  3) 反射对象必须同时满足 respondsToSelector + 类名白名单关键词
-//  4) 全程 @try/@catch；次数上限；间隔限流
-//  5) 不 hook 任何抖音私有方法，只 hook 系统 UIScrollView
+// FeedRevive v45 —— 运行时探测版（只记录，不改行为）
+// 上一版靠静态猜 loadMoreListData，真机证明反射目标选错。
+// 本版不再调用任何抖音方法，而是把运行时真实存在的：
+//   1) 所有类名含 Feed/Paging/Recommend/Manager 的类
+//      里"加载更多/翻页/刷新"相关方法的完整 selector 和参数个数
+//   2) 从主 feed 视图沿 responder 链 + ivar 图能摸到的对象
+//      及其响应的候选 selector
+// 全部写到 scan.jsonl。拿到这份地图后再精准补拉。
+// 全程只读反射，不 hook 抖音私有方法，不改变任何行为。
 // ============================================================
 
 static NSString *fr_logFile = nil;
+static NSString *fr_scanFile = nil;
 static NSString *fr_session = nil;
-
-// ---- 每个 feed 视图的状态（关联对象，避免全局字典持有视图）----
-@interface FRState : NSObject
-@property (nonatomic, assign) CGFloat lastContentH;
-@property (nonatomic, assign) NSTimeInterval lastChangeTime;
-@property (nonatomic, assign) NSTimeInterval bottomSince;
-@property (nonatomic, assign) NSTimeInterval lastReviveTime;
-@property (nonatomic, assign) NSInteger reviveCount;
-@end
-@implementation FRState
-@end
-
-static const char *kFRStateKey = "fr_state";
-
-static FRState *fr_stateFor(UIScrollView *sv) {
-    FRState *st = objc_getAssociatedObject(sv, kFRStateKey);
-    if (!st) {
-        st = [FRState new];
-        st.lastContentH = -1;
-        objc_setAssociatedObject(sv, kFRStateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return st;
-}
+static __weak UIScrollView *g_mainFeed = nil;
+static NSArray *g_candSels = nil;
 
 static NSString *frj(id obj) {
     if (!obj) return @"null";
@@ -59,16 +38,17 @@ static long long frnow(void) {
     return (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
 }
 
-void fr_append(NSString *line) {
-    if (!fr_logFile) return;
+static void fr_appendTo(NSString *file, NSString *line) {
+    if (!file) return;
     @try {
-        FILE *f = fopen([fr_logFile fileSystemRepresentation], "a");
+        FILE *f = fopen([file fileSystemRepresentation], "a");
         if (!f) return;
         fprintf(f, "%s\n", [line UTF8String]);
         fclose(f);
     } @catch (__unused NSException *e) {}
 }
 
+// revive.jsonl：保留事件（断流检测），不补拉
 static void fr_log(NSString *event, NSDictionary *fields) {
     NSMutableString *js = [NSMutableString string];
     [js appendFormat:@"{\"session\":\"%@\",\"event\":%@,\"ts\":%lld", fr_session ?: @"?", frj(event), frnow()];
@@ -81,10 +61,22 @@ static void fr_log(NSString *event, NSDictionary *fields) {
         }
     }
     [js appendString:@"}"];
-    fr_append(js);
+    fr_appendTo(fr_logFile, js);
 }
 
-// ---- 主 feed 白名单：日志证实这两个类是抖音推荐流滚动容器 ----
+// scan.jsonl：探测地图，用 NSJSONSerialization 保证合法 JSON（含数组/字典）
+static void fr_scanLog(NSString *event, NSDictionary *fields) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:fields];
+    d[@"event"] = event;
+    d[@"session"] = fr_session ?: @"?";
+    d[@"ts"] = @(frnow());
+    NSData *jd = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
+    if (!jd) return;
+    NSString *line = [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding];
+    fr_appendTo(fr_scanFile, line);
+}
+
+// ---- 主 feed 白名单 ----
 static BOOL fr_isMainFeed(UIScrollView *sv) {
     if (!sv) return NO;
     NSString *cls = NSStringFromClass([sv class]);
@@ -92,14 +84,34 @@ static BOOL fr_isMainFeed(UIScrollView *sv) {
                    [cls isEqualToString:@"CachalotCollectionView"] ||
                    [cls isEqualToString:@"AWEFeedCollectionView"]);
     if (!nameOK) return NO;
-    // 仍需接近全屏高，排除嵌入式小列表
     CGFloat sh = [UIScreen mainScreen].bounds.size.height;
     if (sv.frame.size.height < sh * 0.5) return NO;
     return YES;
 }
 
-// ---- 从视图沿 responder 链找所属 UIViewController ----
-static UIViewController *fr_viewControllerFor(UIView *view) {
+// ---- 关键词 ----
+static BOOL fr_classInteresting(NSString *cn) {
+    NSArray *kw = @[@"Feed", @"Paging", @"Recommend", @"Manager", @"DataSource",
+                    @"Source", @"Loader", @"Request", @"Service", @"Controller", @"List"];
+    for (NSString *k in kw) {
+        if ([cn rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static BOOL fr_selInteresting(NSString *sn) {
+    NSArray *kw = @[@"loadmore", @"loadnext", @"nextpage", @"pullmore", @"fetchmore",
+                    @"requestmore", @"moredata", @"loaddata", @"refreshfeed", @"getmore",
+                    @"appenddata", @"recommendlist", @"loadinitial", @"loadinitialdata",
+                    @"requestfeed", @"fetchfeed", @"paging"];
+    NSString *low = [sn lowercaseString];
+    for (NSString *k in kw) {
+        if ([low rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static UIViewController *fr_vcFor(UIView *view) {
     UIResponder *r = view.nextResponder;
     while (r) {
         if ([r isKindOfClass:[UIViewController class]]) return (UIViewController *)r;
@@ -108,76 +120,144 @@ static UIViewController *fr_viewControllerFor(UIView *view) {
     return nil;
 }
 
-// ---- 递归扫描一个对象及其属性，找可安全调用 loadMoreListData 的目标 ----
-// 目标必须：respondsToSelector(loadMoreListData) 且 类名含 Feed/Paging/Recommend/Data/Manager/Source
-static id fr_findLoadTarget(id root, NSMutableSet *visited, NSInteger depth) {
-    if (!root || depth > 3) return nil;
-    @try {
-        if ([visited containsObject:root]) return nil;
-        [visited addObject:root];
+// ---- 1) 枚举所有已加载类，dump 候选方法 + 单例入口 ----
+static void fr_dumpAllClasses(void) {
+    unsigned int n = 0;
+    Class *classes = objc_copyClassList(&n);
+    NSMutableArray *candSels = [NSMutableArray array];
+    unsigned int interestingClasses = 0;
 
-        NSString *cn = NSStringFromClass([root class]);
-        SEL sel = NSSelectorFromString(@"loadMoreListData");
-        if ([root respondsToSelector:sel]) {
-            BOOL kw = ([cn rangeOfString:@"Feed" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cn rangeOfString:@"Paging" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cn rangeOfString:@"Recommend" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cn rangeOfString:@"Manager" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cn rangeOfString:@"Data" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cn rangeOfString:@"Source" options:NSCaseInsensitiveSearch].location != NSNotFound);
-            if (kw) return root;
+    for (unsigned int i = 0; i < n; i++) {
+        Class c = classes[i];
+        NSString *cn = NSStringFromClass(c);
+        if (!fr_classInteresting(cn)) continue;
+
+        NSMutableArray *methods = [NSMutableArray array];
+        unsigned int mn = 0;
+        Method *ml = class_copyMethodList(c, &mn);
+        for (unsigned int j = 0; j < mn; j++) {
+            NSString *sn = NSStringFromSelector(method_getName(ml[j]));
+            if (!fr_selInteresting(sn)) continue;
+            int argc = method_getNumberOfArguments(ml[j]) - 2; // 去掉 self / _cmd
+            [methods addObject:@{@"sel": sn, @"argc": @(argc)}];
+            if (![candSels containsObject:sn]) [candSels addObject:sn];
+        }
+        if (ml) free(ml);
+
+        // 单例/共享实例入口（可能存在 manager 单例）
+        NSMutableArray *singles = [NSMutableArray array];
+        for (NSString *ss in @[@"sharedInstance", @"sharedManager", @"shared", @"instance", @"defaultManager", @"shareInstance"]) {
+            SEL s = NSSelectorFromString(ss);
+            if (class_respondsToSelector(c, s)) [singles addObject:ss];
         }
 
-        // 扫描 ivar（含私有），用 object_getIvar 读取对象类型
-        unsigned int n = 0;
-        Ivar *ivars = class_copyIvarList([root class], &n);
-        if (ivars) {
-            for (unsigned int i = 0; i < n; i++) {
-                const char *enc = ivar_getTypeEncoding(ivars[i]);
-                if (!enc || enc[0] != '@') continue;   // 只处理对象类型 ivar
-                Ivar iv = ivars[i];
-                id child = nil;
-                @try { child = object_getIvar(root, iv); } @catch (__unused NSException *e) { continue; }
-                if (!child) continue;
-                id hit = fr_findLoadTarget(child, visited, depth + 1);
-                if (hit) { free(ivars); return hit; }
-            }
-            free(ivars);
+        if (methods.count || singles.count) {
+            interestingClasses++;
+            fr_scanLog(@"class", @{@"cls": cn,
+                                   @"methods": methods,
+                                   @"singles": singles});
         }
-    } @catch (__unused NSException *e) {}
-    return nil;
+    }
+    if (classes) free(classes);
+
+    g_candSels = candSels;
+    fr_scanLog(@"class_done", @{@"total_classes": @(n),
+                                @"interesting": @(interestingClasses),
+                                @"candidate_selectors": @(candSels.count)});
 }
 
-// ---- 执行补拉：只调用无参方法，绝对不构造 block ----
-static void fr_revive(UIScrollView *sv, FRState *st) {
-    UIViewController *vc = fr_viewControllerFor(sv);
-    id target = fr_findLoadTarget(vc, [NSMutableSet set], 0);
-    if (!target) {
-        // VC 上没找到，退而求其次扫 scrollView 本身及其 delegate/dataSource
+// ---- 2) 递归扫对象图，记录命中候选 selector 的对象 ----
+static void fr_scanObj(id obj, NSMutableSet *visited, int depth, NSMutableArray *out) {
+    if (!obj || depth > 5 || [visited containsObject:obj] || out.count >= 80) return;
+    [visited addObject:obj];
+    @try {
+        NSMutableArray *hits = [NSMutableArray array];
+        for (NSString *sn in g_candSels) {
+            if ([obj respondsToSelector:NSSelectorFromString(sn)]) [hits addObject:sn];
+        }
+        if (hits.count) {
+            [out addObject:@{@"cls": NSStringFromClass([obj class]),
+                             @"depth": @(depth),
+                             @"selectors": hits}];
+        }
+        unsigned int n = 0;
+        Ivar *ivs = class_copyIvarList([obj class], &n);
+        if (ivs) {
+            for (unsigned int i = 0; i < n; i++) {
+                const char *enc = ivar_getTypeEncoding(ivs[i]);
+                if (!enc || enc[0] != '@') continue; // 只扫对象类型 ivar
+                id child = nil;
+                @try { child = object_getIvar(obj, ivs[i]); } @catch (__unused NSException *e) { continue; }
+                if (child) fr_scanObj(child, visited, depth + 1, out);
+            }
+            free(ivs);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static void fr_dumpObjectGraph(UIScrollView *sv) {
+    @try {
+        NSString *svCls = NSStringFromClass([sv class]);
+        fr_scanLog(@"feed_view", @{@"cls": svCls,
+                                   @"content_h": @(sv.contentSize.height)});
+
+        // responder 链
+        NSMutableArray *chain = [NSMutableArray array];
+        UIResponder *r = sv.nextResponder;
+        while (r && chain.count < 14) {
+            [chain addObject:NSStringFromClass([r class])];
+            r = r.nextResponder;
+        }
+        fr_scanLog(@"responder_chain", @{@"chain": chain});
+
+        UIViewController *vc = fr_vcFor(sv);
+        fr_scanLog(@"vc", @{@"cls": vc ? NSStringFromClass([vc class]) : @"(none)"});
+
+        NSMutableSet *visited = [NSMutableSet set];
+        NSMutableArray *hits = [NSMutableArray array];
+        fr_scanObj(vc, visited, 0, hits);
+
+        // delegate / dataSource
         @try {
             id del = sv.delegate;
-            if (del) target = fr_findLoadTarget(del, [NSMutableSet set], 0);
+            if (del) {
+                fr_scanLog(@"delegate", @{@"cls": NSStringFromClass([del class])});
+                fr_scanObj(del, visited, 0, hits);
+            }
         } @catch (__unused NSException *e) {}
-    }
-    NSString *cls = target ? NSStringFromClass([target class]) : @"(none)";
-    BOOL ok = NO;
-    SEL sel = NSSelectorFromString(@"loadMoreListData");
-    if (target && [target respondsToSelector:sel]) {
-        @try {
-            // 无参 void 方法：用 objc_msgSend 直接调用，既绕过 ARC 的
-            // performSelector-leaks 警告，也避免构造任何参数。
-            ((void (*)(id, SEL))objc_msgSend)(target, sel);
-            ok = YES;
-        } @catch (NSException *e) {
-            fr_log(@"call_exception", @{@"name": e.name ?: @"?", @"reason": e.reason ?: @"?"});
-        }
-    }
-    fr_log(@"revive", @{
-        @"target_cls": cls,
-        @"ok": @(ok),
-        @"content_h": @(sv.contentSize.height),
-        @"round": @(st.reviveCount)
+
+        fr_scanLog(@"object_graph", @{@"hits": hits});
+    } @catch (__unused NSException *e) {}
+}
+
+// ---- 一次性 dump（首次检测到主 feed 时触发，正好在卡住前拿到完整地图）----
+static void fr_dumpOnce(UIScrollView *sv) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fr_scanLog(@"dump_begin", @{});
+        fr_dumpAllClasses();
+        if (sv) fr_dumpObjectGraph(sv);
+        fr_scanLog(@"dump_end", @{});
     });
+}
+
+// ---- 每个 feed 视图的轻量状态（只用于断流检测记录，不补拉）----
+@interface FRState : NSObject
+@property (nonatomic, assign) CGFloat lastContentH;
+@property (nonatomic, assign) NSTimeInterval bottomSince;
+@end
+@implementation FRState
+@end
+
+static const char *kFRStateKey = "fr_state";
+static FRState *fr_stateFor(UIScrollView *sv) {
+    FRState *st = objc_getAssociatedObject(sv, kFRStateKey);
+    if (!st) {
+        st = [FRState new];
+        st.lastContentH = -1;
+        objc_setAssociatedObject(sv, kFRStateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return st;
 }
 
 @implementation FeedReviveMonitor
@@ -186,8 +266,10 @@ static void fr_revive(UIScrollView *sv, FRState *st) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         fr_logFile = feedrevive_logPath();
+        fr_scanFile = feedrevive_scanPath();
         fr_session = [NSString stringWithFormat:@"%lld", frnow()];
-        fr_log(@"start", @{@"build": @"1"});
+        fr_log(@"start", @{@"build": @"45-probe"});
+        fr_scanLog(@"start", @{@"build": @"45-probe"});
     });
 }
 
@@ -195,12 +277,11 @@ static void fr_revive(UIScrollView *sv, FRState *st) {
     if (![view isKindOfClass:[UIScrollView class]]) return;
     UIScrollView *sv = (UIScrollView *)view;
     if (!fr_isMainFeed(sv)) return;
+    g_mainFeed = sv;
+    fr_dumpOnce(sv);
     FRState *st = fr_stateFor(sv);
     st.lastContentH = sv.contentSize.height;
-    st.lastChangeTime = [[NSDate date] timeIntervalSince1970];
     st.bottomSince = 0;
-    st.reviveCount = 0;
-    fr_log(@"reload", @{@"content_h": @(sv.contentSize.height)});
 }
 
 + (void)noteInsert:(UIView *)view count:(NSUInteger)count {
@@ -210,59 +291,44 @@ static void fr_revive(UIScrollView *sv, FRState *st) {
     FRState *st = fr_stateFor(sv);
     CGFloat ch = sv.contentSize.height;
     if (fabs(ch - st.lastContentH) > 0.5) {
-        // 有新数据进来 → 确认自愈成功，状态复位
-        if (st.reviveCount > 0) {
-            fr_log(@"recovered", @{@"content_h": @(ch), @"after_rounds": @(st.reviveCount)});
-        }
         st.lastContentH = ch;
-        st.lastChangeTime = [[NSDate date] timeIntervalSince1970];
         st.bottomSince = 0;
-        st.reviveCount = 0;
     }
 }
 
 + (void)noteScroll:(UIScrollView *)scrollView {
     if (!fr_isMainFeed(scrollView)) return;
+    g_mainFeed = scrollView;
+    fr_dumpOnce(scrollView);
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     CGFloat ch = scrollView.contentSize.height;
     CGFloat fh = scrollView.frame.size.height;
     CGFloat remain = ch - scrollView.contentOffset.y - fh;
     FRState *st = fr_stateFor(scrollView);
 
-    // 数据高度变了 → 视为正常加载中，复位
     if (fabs(ch - st.lastContentH) > 0.5) {
         st.lastContentH = ch;
-        st.lastChangeTime = now;
         st.bottomSince = 0;
-        st.reviveCount = 0;
         return;
     }
-
-    // 未到底：清除"到底计时"
     if (remain > fh * 0.15 + 40) {
         st.bottomSince = 0;
         return;
     }
-
-    // 滑到底部：开始计时
     if (st.bottomSince == 0) {
         st.bottomSince = now;
+        fr_log(@"bottom_hit", @{@"content_h": @(ch)});
         return;
     }
-
-    // 到底且数据 2.5 秒不增长 → 判定断流
-    if (now - st.bottomSince < 2.5) return;
-    // 距上次补拉至少 4 秒，避免密集请求
-    if (now - st.lastReviveTime < 4.0) return;
-    // 单次卡死最多补拉 12 次，防止死循环/浪费流量
-    if (st.reviveCount >= 12) {
-        fr_log(@"giveup", @{@"content_h": @(ch)});
-        return;
+    if (now - st.bottomSince >= 2.5) {
+        // 只记录断流，不补拉
+        static NSTimeInterval lastStallLog = 0;
+        if (now - lastStallLog > 5) {
+            lastStallLog = now;
+            fr_log(@"stall_detected", @{@"content_h": @(ch)});
+        }
     }
-
-    st.lastReviveTime = now;
-    st.reviveCount += 1;
-    fr_revive(scrollView, st);
 }
 
 @end
