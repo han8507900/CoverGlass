@@ -1,10 +1,9 @@
-Package: com.hzy.coverglass
-Name: 双中心玻璃
+Package: com.hzy.feedrevive
+Name: FeedRevive
 Version: 5.2.0
 Architecture: iphoneos-arm
-Description: 为通知中心与控制中心添加液态玻璃背景效果
+Description: 抖音推荐流断流自愈。检测到滑到底且数据不再加载时，自动补拉下一页，保留低赞过滤同时避免卡死。
 Maintainer: hzy
 Author: hzy
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader
-
+Depends: mobilesubstrate
