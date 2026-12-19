@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FeedProbe 抖音Feed诊断探针 · 使用说明</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1c1f24;--sub:#5b6472;--line:#e3e6eb;--red:#d92d20;--org:#e07b00;--grn:#07853d;--blu:#0b62c4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.7;font-size:15px}
+.wrap{max-width:940px;margin:0 auto;padding:28px 20px 70px}
+h1{font-size:25px;margin:0 0 6px}
+h2{font-size:19px;margin:30px 0 12px;padding-left:11px;border-left:4px solid var(--blu)}
+.lead{color:var(--sub);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:18px 22px;margin:13px 0}
+.step{display:flex;gap:14px;margin:14px 0;align-items:flex-start}
+.num{flex:none;width:30px;height:30px;border-radius:50%;background:var(--blu);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center}
+.ok{background:#e8f6ee;border:1px solid #a8dcc0;border-radius:10px;padding:12px 16px;margin:12px 0}
+.warn{background:#fff8e6;border:1px solid #f0d48a;border-radius:10px;padding:12px 16px;margin:12px 0}
+code{background:#eef1f5;padding:2px 6px;border-radius:5px;font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all}
+pre{background:#1c1f24;color:#e8eaed;padding:15px;border-radius:10px;overflow-x:auto;font-size:12.5px;line-height:1.5}
+table{width:100%;border-collapse:collapse;margin:8px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:#eef1f5}
+.tag{display:inline-block;padding:2px 9px;border-radius:11px;font-size:11.5px;font-weight:600}
+.t-g{background:#e3f6ea;color:var(--grn)}.t-o{background:#fff2e0;color:var(--org)}.t-r{background:#fdecea;color:var(--red)}
+.small{color:var(--sub);font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>FeedProbe · 抖音 Feed 诊断探针</h1>
+  <p class="lead">专门定位「上滑刷不出新视频、必须杀掉重开」的问题。它<b>只记录、不改任何抖音行为</b>：把每次上滑feed后发生的事写成日志，你导出发我，就能判断到底卡在哪一环。</p>
+
+  <div class="ok">
+    <b>它安全吗？</b> 它只 hook 系统的滚动/刷新方法，且都是「先执行抖音原本的逻辑，再记一笔」。不碰抖音自己的私有逻辑、不改数据、不改界面，不会让抖音崩溃。只记录这三件事：你滑到了哪、有没有滑到底、有没有新视频进来。
+  </div>
+
+  <h2>一、它记录什么</h2>
+  <div class="card">
+    <table>
+      <tr><th>快照 start</th><th>启动时记录：装了哪些插件、抖音优化是哪个版本、DYYY低赞阈值、各自动播放开关</th></tr>
+      <tr><th>滚动 scroll</th><th>主 feed 每次滚动的位置、内容总高度、距底部还剩多少、是否接近底部</th></tr>
+      <tr><th>刷新 reload</th><th>feed 数据刷新时，当前可见视频数、内容高度</th></tr>
+      <tr><th>插入 insert</th><th>有新视频被加载进来时，插入了几条、内容高度</th></tr>
+      <tr><th>心跳 tick</th><th>每 2 秒一次，仅用于对齐时间轴</th></tr>
+    </table>
+    <p class="small">靠这些就能回答关键问题：<b>你确实上滑了 → 滑到了底部 → 但有没有新数据进来？</b> 如果没有，是哪一环断的。日志存在抖音容器 <code>Documents/FeedProbe/feed.jsonl</code>。</p>
+  </div>
+
+  <h2>二、安装</h2>
+  <div class="card">
+    <div class="step"><div class="num">1</div><div>把 <code>com.hzy.feedprobe_*_roothide.deb</code> 传到手机（AirDrop / 文件 App / 越狱工具都行）。<b>你的设备是 Relaxin 隐根，必须装 roothide 版。</b></div></div>
+    <div class="step"><div class="num">2</div><div>用 Sileo 或 Filza 安装这个 deb。装完确认 ElleKit 已启用（否则 tweak 不会注入）。</div></div>
+    <div class="step"><div class="num">3</div><div><b>彻底杀掉抖音后台</b>（上滑关掉），再重新打开。这一步必须做，否则 tweak 没注入进新进程。</div></div>
+  </div>
+
+  <h2>三、采集日志（复现问题）</h2>
+  <div class="card">
+    <div class="step"><div class="num">1</div><div>打开抖音，正常刷视频，<b>故意刷到你平时会卡住的程度</b>（比如连续上滑 2~3 分钟，或刷到刷不出新视频）。</div></div>
+    <div class="step"><div class="num">2</div><div>一旦出现「上滑没新视频」，<b>继续保持在这个界面 10 秒别动</b>（让探针记录到"卡住"的状态），然后就可以退出了。</div></div>
+    <div class="step"><div class="num">3</div><div>用 Filza 进入抖音容器：<code>var/mobile/Containers/Data/Application/&lt;抖音&gt;/Documents/FeedProbe/feed.jsonl</code>，把这个文件传出来发我。</div></div>
+    <div class="warn">
+      <b>找不到抖音容器？</b> Filza 里搜索 <code>com.ss.iphone.ugc.Aweme</code> 或用 Filza 的"应用容器"快捷入口。若 <code>FeedProbe</code> 目录不存在，说明 tweak 没注入：确认装的是 roothide 版 + ElleKit 生效 + 杀掉抖音重开过。
+    </div>
+  </div>
+
+  <h2>四、我会怎么分析</h2>
+  <div class="card">
+    <p>拿到日志后我跑分析脚本，会自动判定属于哪种情况：</p>
+    <table>
+      <tr><th>日志特征</th><th>结论</th><th>对应解决方向</th></tr>
+      <tr><td>滑到近底部，但内容高度一直不涨</td><td><span class="tag t-r">新数据没加载</span></td><td>查过滤是否吃空 / 预加载没触发</td></tr>
+      <tr><td>滚动位置几乎不动</td><td><span class="tag t-o">手势被吞</span></td><td>关平滑滑动 / 悬浮球手势</td></tr>
+      <tr><td>全程没有 insert 事件</td><td><span class="tag t-o">feed 没追加数据</span></td><td>双过滤冲突 / 状态错乱</td></tr>
+      <tr><td>低赞阈值高 + 推荐过滤也开</td><td><span class="tag t-r">双过滤叠加</span></td><td>降阈值 / 关其中一个过滤</td></tr>
+    </table>
+    <p class="small">分析脚本 <code>analyze_feed.py</code> 也一并给你，想在电脑上看也行：<code>python analyze_feed.py feed.jsonl</code>。</p>
+  </div>
+
+  <div class="ok">
+    <b>诊断完后</b>：这个探针就可以卸掉了（它常驻会有极少量开销）。确认问题后我再给你针对性的最终方案——大概率是调低赞阈值或关掉抖音优化里那个重复过滤开关，不用动你现在用的省电版。
+  </div>
+
+  <div class="small" style="text-align:center;margin-top:36px">FeedProbe · com.hzy.feedprobe · 只读诊断，不改变抖音任何行为</div>
+</div>
+</body>
+</html>

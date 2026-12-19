@@ -10,7 +10,10 @@
 + (void)feedprobe_noteScroll:(UIScrollView *)scrollView;
 
 // 由 hook 调用：主 feed 数据刷新 / 插入
-+ (void)feedprobe_noteReload:(UICollectionView *)collectionView;
-+ (void)feedprobe_noteInsert:(UICollectionView *)collectionView count:(NSUInteger)count;
++ (void)feedprobe_noteReload:(UIView *)view;
++ (void)feedprobe_noteInsert:(UIView *)view count:(NSUInteger)count;
+
+// 由 hook 调用：上滑手势结束（velocity.y < 0 表示向上滑）
++ (void)feedprobe_notePanGesture:(UIPanGestureRecognizer *)pan;
 
 @end

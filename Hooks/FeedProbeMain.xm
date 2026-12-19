@@ -4,10 +4,9 @@
 // ============================================================
 // FeedProbe —— 只读诊断探针
 // 只 hook 系统 UIKit 方法，先 %orig 再记录，绝不改变抖音行为。
-// 目的：记录「用户上滑 → 是否到底 → 有没有新数据进来」时间线。
 // ============================================================
 
-// 1) 滚动位置变化：判断用户是否在翻页、是否滑到底部
+// 1) 任意滚动视图的位置变化（feed 可能是 UICollectionView / UITableView / 自定义）
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {
     %orig;
@@ -19,7 +18,7 @@
 }
 %end
 
-// 2) 数据到达：判断有没有新视频被加载进来
+// 2) 集合视图的数据到达
 %hook UICollectionView
 - (void)reloadData {
     %orig;
@@ -31,7 +30,27 @@
 }
 %end
 
-// 3) 启动时启动探针（通知 + 兜底延迟双触发，dispatch_once 保证一次）
+// 3) 表格视图的数据到达（强转为 UICollectionView 仅用于读取 frame/contentSize，安全）
+%hook UITableView
+- (void)reloadData {
+    %orig;
+    [FeedProbeMonitor feedprobe_noteReload:(UICollectionView *)self];
+}
+- (void)insertRowsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths withRowAnimation:(UITableViewRowAnimation)animation {
+    %orig;
+    [FeedProbeMonitor feedprobe_noteInsert:(UICollectionView *)self count:indexPaths.count];
+}
+%end
+
+// 4) 上滑手势：捕捉"用户翻页"动作（touchesEnded 时 velocity.y 为负=向上滑）
+%hook UIPanGestureRecognizer
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    [FeedProbeMonitor feedprobe_notePanGesture:self];
+}
+%end
+
+// 5) 启动时启动探针（通知 + 兜底延迟双触发）
 %ctor {
     @autoreleasepool {
         void (^startBlock)(void) = ^{ [FeedProbeMonitor feedprobe_start]; };

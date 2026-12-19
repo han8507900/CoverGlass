@@ -97,16 +97,25 @@ static NSDictionary *feedprobe_snapshot(void) {
     };
 }
 
-// ---- 判断是不是主 feed 容器 ----
+// ---- 判断是不是"主要滚动容器"（放宽：任何接近全屏的可滚动视图都记录）----
 static BOOL feedprobe_isFeedScrollView(UIScrollView *sv) {
-    if (![sv isKindOfClass:[UICollectionView class]]) return NO;
+    if (!sv) return NO;
     CGFloat sh = [UIScreen mainScreen].bounds.size.height;
+    CGFloat sw = [UIScreen mainScreen].bounds.size.width;
     CGRect f = sv.frame;
-    // 接近全屏高、宽度接近屏宽
-    if (f.size.height < sh * 0.55) return NO;
-    // 可垂直滚动且内容明显超过一屏
-    if (sv.contentSize.height < f.size.height * 1.5) return NO;
+    // 视图本身接近全屏（高>50%屏、宽>60%屏）
+    if (f.size.height < sh * 0.5 || f.size.width < sw * 0.6) return NO;
+    // 内容是可滚动的（超过视图高度），但不强制 1.5 倍——分页 feed 可能只多一点点
+    if (sv.contentSize.height <= f.size.height + 10) return NO;
     return YES;
+}
+
+// 用视图在日志里带一个简化类名，方便定位哪个是真正的主 feed
+static NSString *feedprobe_viewTag(UIView *v) {
+    if (!v) return @"?";
+    NSString *c = NSStringFromClass([v class]);
+    if (c.length > 28) c = [c substringToIndex:28];
+    return c;
 }
 
 @implementation FeedProbeMonitor
@@ -161,7 +170,7 @@ static BOOL feedprobe_isFeedScrollView(UIScrollView *sv) {
 + (void)feedprobe_noteScroll:(UIScrollView *)scrollView {
     if (!feedprobe_isFeedScrollView(scrollView)) return;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (now - feedprobe_lastScrollLog < 0.2) return;
+    if (now - feedprobe_lastScrollLog < 0.15) return;
     feedprobe_lastScrollLog = now;
 
     feedprobe_feedTag = (NSUInteger)scrollView;  // 记住指针，仅作标识
@@ -170,25 +179,41 @@ static BOOL feedprobe_isFeedScrollView(UIScrollView *sv) {
     CGFloat fh = scrollView.frame.size.height;
     CGFloat remain = ch - y - fh;   // 距底部剩余
     feedprobe_appendLine([NSString stringWithFormat:
-        @"{\"session\":\"%@\",\"event\":\"scroll\",\"ts\":%lld,\"ptr\":%lu,\"y\":%.0f,\"content_h\":%.0f,\"frame_h\":%.0f,\"remain\":%.0f,\"near\":%d}",
+        @"{\"session\":\"%@\",\"event\":\"scroll\",\"ts\":%lld,\"ptr\":%lu,\"cls\":%@,\"y\":%.0f,\"content_h\":%.0f,\"frame_h\":%.0f,\"remain\":%.0f,\"near\":%d}",
         feedprobe_session, fpnow(), (unsigned long)feedprobe_feedTag,
-        y, ch, fh, remain, remain < feedprobe_nearBottomPoints ? 1 : 0]);
+        fpj(feedprobe_viewTag(scrollView)), y, ch, fh, remain,
+        remain < feedprobe_nearBottomPoints ? 1 : 0]);
 }
 
-+ (void)feedprobe_noteReload:(UICollectionView *)collectionView {
-    if (!feedprobe_isFeedScrollView(collectionView)) return;
++ (void)feedprobe_noteReload:(UIView *)view {
+    if (!feedprobe_isFeedScrollView((UIScrollView *)view)) return;
+    UIScrollView *sv = (UIScrollView *)view;
     feedprobe_appendLine([NSString stringWithFormat:
-        @"{\"session\":\"%@\",\"event\":\"reload\",\"ts\":%lld,\"ptr\":%lu,\"items\":%ld,\"content_h\":%.0f}",
-        feedprobe_session, fpnow(), (unsigned long)(NSUInteger)collectionView,
-        (long)collectionView.visibleCells.count, collectionView.contentSize.height]);
+        @"{\"session\":\"%@\",\"event\":\"reload\",\"ts\":%lld,\"ptr\":%lu,\"cls\":%@,\"content_h\":%.0f}",
+        feedprobe_session, fpnow(), (unsigned long)(NSUInteger)view,
+        fpj(feedprobe_viewTag(view)), sv.contentSize.height]);
 }
 
-+ (void)feedprobe_noteInsert:(UICollectionView *)collectionView count:(NSUInteger)count {
-    if (!feedprobe_isFeedScrollView(collectionView)) return;
++ (void)feedprobe_noteInsert:(UIView *)view count:(NSUInteger)count {
+    if (!feedprobe_isFeedScrollView((UIScrollView *)view)) return;
+    UIScrollView *sv = (UIScrollView *)view;
     feedprobe_appendLine([NSString stringWithFormat:
-        @"{\"session\":\"%@\",\"event\":\"insert\",\"ts\":%lld,\"ptr\":%lu,\"n\":%lu,\"content_h\":%.0f}",
-        feedprobe_session, fpnow(), (unsigned long)(NSUInteger)collectionView,
-        (unsigned long)count, collectionView.contentSize.height]);
+        @"{\"session\":\"%@\",\"event\":\"insert\",\"ts\":%lld,\"ptr\":%lu,\"cls\":%@,\"n\":%lu,\"content_h\":%.0f}",
+        feedprobe_session, fpnow(), (unsigned long)(NSUInteger)view,
+        fpj(feedprobe_viewTag(view)), (unsigned long)count, sv.contentSize.height]);
+}
+
++ (void)feedprobe_notePanGesture:(UIPanGestureRecognizer *)pan {
+    if (!pan) return;
+    CGPoint v = [pan velocityInView:pan.view];
+    // 只记录明显的上滑动作（手指快速向上，contentOffset 会向下增大）
+    if (v.y > -150) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - feedprobe_lastScrollLog < 0.1) return;
+    feedprobe_lastScrollLog = now;
+    feedprobe_appendLine([NSString stringWithFormat:
+        @"{\"session\":\"%@\",\"event\":\"pan\",\"ts\":%lld,\"vy\":%.0f,\"cls\":%@}",
+        feedprobe_session, fpnow(), v.y, fpj(feedprobe_viewTag(pan.view))]);
 }
 
 @end
