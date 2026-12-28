@@ -7,7 +7,14 @@
 NSString *feedrevive_logPath(void);
 
 // ============================================================
-// FeedRevive v46 —— 精准自愈版（基于真机 scan.jsonl 地图）
+// FeedRevive v47 —— 精准自愈版 + 首屏预拉（基于真机 scan.jsonl 与 revive.jsonl）
+//
+// v47 新增（相对 v46）：
+//   v46 纯事件驱动，只在用户下滑产生滚动事件后才补拉，导致"打开抖音
+//   第一个视频看几分钟、还没滑就无新视频"时不会提前备货。
+//   v47 在主 feed reloadData 后延迟 1.5s 检查一次：若内容高度不足 1.2 屏
+//   （即过滤后只剩 ≤1 条视频），主动调用一次 _loadMore 提前拉下一批。
+//   单次 dispatch_after、无常驻定时器、冷启动最多预拉 3 次、间隔≥10s。
 //
 // 探测结论：
 //   - 推荐流控制器 AWEFeedTableViewController 自带无参方法：
@@ -147,7 +154,7 @@ static NSMutableArray *fr_collectCandidates(void) {
 }
 
 // ---- 执行补拉：只调无参方法，全程保护 ----
-static void fr_revive(NSInteger round) {
+static void fr_revive(NSInteger round, NSString *src) {
     NSArray *targets = fr_collectCandidates();
     NSMutableArray *classes = [NSMutableArray array];
     for (id t in targets) [classes addObject:NSStringFromClass([t class])];
@@ -182,7 +189,8 @@ static void fr_revive(NSInteger round) {
     fr_log(@"revive", @{@"ok": @(ok),
                         @"target_cls": targetCls,
                         @"called": called,
-                        @"round": @(round)});
+                        @"round": @(round),
+                        @"src": src ?: @"stall"});
 }
 
 // ---- 每个 feed 视图的状态 ----
@@ -191,11 +199,14 @@ static void fr_revive(NSInteger round) {
 @property (nonatomic, assign) NSTimeInterval bottomSince;
 @property (nonatomic, assign) NSTimeInterval lastReviveTime;
 @property (nonatomic, assign) NSInteger reviveCount;
+@property (nonatomic, assign) BOOL preloadScheduled;
+@property (nonatomic, assign) NSTimeInterval lastPreloadTime;
 @end
 @implementation FRState
 @end
 
 static const char *kFRStateKey = "fr_state";
+static NSInteger fr_preloadCount = 0;   // 冷启动最多预拉 3 次，避免异常反复请求
 static FRState *fr_stateFor(UIScrollView *sv) {
     FRState *st = objc_getAssociatedObject(sv, kFRStateKey);
     if (!st) {
@@ -213,7 +224,7 @@ static FRState *fr_stateFor(UIScrollView *sv) {
     dispatch_once(&once, ^{
         fr_logFile = feedrevive_logPath();
         fr_session = [NSString stringWithFormat:@"%lld", frnow()];
-        fr_log(@"start", @{@"build": @"46"});
+        fr_log(@"start", @{@"build": @"47"});
     });
 }
 
@@ -225,6 +236,35 @@ static FRState *fr_stateFor(UIScrollView *sv) {
     st.lastContentH = sv.contentSize.height;
     st.bottomSince = 0;
     st.reviveCount = 0;
+
+    // ---- v47 首屏预拉 ----
+    // reloadData 时 cell 尚未布局，contentSize 常为 0，故延迟 1.5s 再判断：
+    // 若不足 1.2 屏（过滤后只剩 ≤1 条视频），主动补拉一次，无需等用户下滑。
+    // 单次 dispatch_after，无常驻定时器；冷启动最多 3 次、间隔≥10s。
+    if (!st.preloadScheduled && fr_preloadCount < 3) {
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        if (now - st.lastPreloadTime >= 10.0) {
+            st.preloadScheduled = YES;
+            __weak UIScrollView *weakSV = sv;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                UIScrollView *strongSV = weakSV;
+                if (!strongSV || !strongSV.window) return;
+                FRState *st2 = fr_stateFor(strongSV);
+                st2.preloadScheduled = NO;
+                CGFloat ch = strongSV.contentSize.height;
+                CGFloat fh = strongSV.frame.size.height;
+                if (ch > 0 && ch <= fh * 1.2) {
+                    NSTimeInterval t2 = [[NSDate date] timeIntervalSince1970];
+                    if (t2 - st2.lastPreloadTime < 10.0) return;
+                    st2.lastPreloadTime = t2;
+                    fr_preloadCount += 1;
+                    fr_log(@"preload", @{@"content_h": @(ch), @"frame_h": @(fh)});
+                    fr_revive(0, @"preload");
+                }
+            });
+        }
+    }
 }
 
 + (void)noteInsert:(UIView *)view count:(NSUInteger)count {
@@ -276,7 +316,7 @@ static FRState *fr_stateFor(UIScrollView *sv) {
     }
     st.lastReviveTime = now;
     st.reviveCount += 1;
-    fr_revive(st.reviveCount);
+    fr_revive(st.reviveCount, @"stall");
 }
 
 @end
