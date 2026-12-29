@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,11 +16,17 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld dpkg fakeroot git curl python3 unzip
+          sudo apt-get install -y clang lld dpkg fakeroot git curl python3 unzip rsync perl zip libxml2-dev
+          # Ubuntu 26.04 renamed libxml2 -> libxml2t64; Theos installer asks for libxml2
+          mkdir -p /tmp/fake-libxml2/DEBIAN
+          printf 'Package: libxml2\nVersion: 2.14.0\nArchitecture: all\nDescription: provider for Theos installer\n' > /tmp/fake-libxml2/DEBIAN/control
+          dpkg-deb -b /tmp/fake-libxml2 /tmp/fake-libxml2.deb
+          sudo dpkg -i /tmp/fake-libxml2.deb
 
       - name: Install roothide Theos
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI: "1"
         run: |
           bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
