@@ -1,0 +1,56 @@
+name: Build FeedRevive (Linux)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld dpkg fakeroot git curl python3 unzip
+
+      - name: Install roothide Theos
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Install iOS SDK (iPhoneOS16.5)
+        run: |
+          set -euo pipefail
+          mkdir -p "$THEOS/sdks"
+          SDK_STAGE="$(mktemp -d)"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$SDK_STAGE/sdks"
+          git -C "$SDK_STAGE/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          ls -1 "$THEOS/sdks"
+
+      - name: Bump package version
+        run: |
+          VERSION="5.2.0-${{ github.run_number }}"
+          echo "Using version: $VERSION"
+          sed -i "s/^Version: .*/Version: ${VERSION}/" control
+
+      - name: Build .deb
+        run: |
+          echo "THEOS=$THEOS"
+          sh build.sh rootless
+          find ./packages -name "*.deb" -type f
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FeedRevive-deb-linux
+          path: ./packages/*.deb
+          if-no-files-found: error
