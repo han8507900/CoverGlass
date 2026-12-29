@@ -16,7 +16,8 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld dpkg fakeroot git curl python3 unzip rsync perl zip libxml2-dev libtinfo6
+          sudo apt-get install -y clang lld dpkg fakeroot git curl python3 unzip rsync perl zip libxml2-dev libtinfo6 libplist-2.0-4 || \
+          sudo apt-get install -y clang lld dpkg fakeroot git curl python3 unzip rsync perl zip libxml2-dev libtinfo6 libplist4
 
       - name: Install roothide Theos (manual)
         env:
