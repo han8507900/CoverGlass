@@ -7,20 +7,22 @@
 NSString *feedrevive_logPath(void);
 
 // ============================================================
-// FeedRevive v48 —— 低库存持续补货版（基于真机 scan.jsonl / revive.jsonl）
+// FeedRevive v49 —— 提前补货 + 空转熔断（基于 12-29 v48 真机日志）
 //
-// 为什么还要改：
-//   DYYY 10000 赞过滤 + 推荐池长尾化，使一批 feed 被过滤到 0~1 条
-//   的概率越来越高。v47 只在"滑到底 + 等到补一次"时行动，
-//   目标 1.2 屏、只补 1 次、间隔 4s，用户体感是"每次要等很久"。
+// v48 日志暴露两个问题：
+//   1) 目标只有 2 屏（1704pt≈2 条），滑过 1 条就接近底部，仍然容易断流
+//   2) 22:32 一次卡顿中连续 18 轮 _loadMore 全部 ok=1，但 content_h
+//      始终 745pt，空转 24 秒才 giveup；16 秒后接口恢复，仅 1 轮就
+//      回到 4407pt。说明接口短期不可用时高频连击完全无效且耗电。
 //
-// v48 改为"补货链"：
-//   * 库存目标 2 屏（约 2 条可看视频）
-//   * 主 feed reload 后 0.8s 复查；滑到底 0.5s 无变化立即复查
-//   * 不足 2 屏就每 1.3s 调一次 _loadMore，直到够 2 屏或本轮满 18 次
-//   * 满 18 次仍不足 → 记 giveup，冷却 8s；用户再下滑可开启新一轮
-//   * 全程 dispatch_after 链式单发，无常驻定时器；退后台/离开页面自动停
-//   * 只调真机确认过的无参 _loadMore / beginLoadMore，异常保护
+// v49 改动：
+//   * 库存目标 2 屏 → 3 屏（≈3 条）
+//   * 触发水位线提前：距底 < 0.6 屏即启动补货链，不等贴底
+//   * 空转熔断：连续 3 轮补拉 content_h 无增长 → 停连击，记 throttle，
+//     3 秒后单次重试，避免 18 轮无效 _loadMore
+//   * 修 v48 硬间隔 1.0s 直接 return 导致链路偶发中断的问题
+//   * 全程 dispatch_after 链式单发，无常驻定时器；只调真机确认过的无参
+//     _loadMore / beginLoadMore，保留 DYYY 10000 赞过滤不变
 // ============================================================
 
 static NSString *fr_logFile = nil;
@@ -185,10 +187,13 @@ static BOOL fr_revive(NSInteger round, NSString *src) {
 // ---- 每个 feed 视图的状态 ----
 @interface FRState : NSObject
 @property (nonatomic, assign) CGFloat lastContentH;
+@property (nonatomic, assign) CGFloat chainContentH;
 @property (nonatomic, assign) NSTimeInterval bottomSince;
 @property (nonatomic, assign) NSTimeInterval lastReviveTime;
 @property (nonatomic, assign) NSTimeInterval lastGiveupTime;
+@property (nonatomic, assign) NSTimeInterval throttleUntil;
 @property (nonatomic, assign) NSInteger reviveCount;
+@property (nonatomic, assign) NSInteger stagnantRounds;
 @property (nonatomic, assign) BOOL probeScheduled;
 @property (nonatomic, assign) NSInteger emptyWaits;
 @end
@@ -197,19 +202,23 @@ static BOOL fr_revive(NSInteger round, NSString *src) {
 
 static const char *kFRStateKey = "fr_state";
 
-// 库存目标：2 屏（约 2 条可看视频）
-static const CGFloat FR_BUFFER_SCREENS = 2.0;
-// 单轮最多补拉次数（约 18 × 1.3s ≈ 24 秒）
-static const NSInteger FR_MAX_ROUNDS = 18;
+// 库存目标：3 屏（≈3 条可看视频）
+static const CGFloat FR_BUFFER_SCREENS = 3.0;
+// 单轮最多补拉次数
+static const NSInteger FR_MAX_ROUNDS = 12;
 // 补拉间隔（秒）
 static const NSTimeInterval FR_STEP_INTERVAL = 1.3;
-// 达标（≥2 屏）后停止补拉
+// 连续多少次补拉无内容增长即熔断
+static const NSInteger FR_STAGNANT_LIMIT = 3;
+// 熔断后冷静期（秒），之后单次重试
+static const NSTimeInterval FR_THROTTLE_COOLDOWN = 3.0;
 
 static FRState *fr_stateFor(UIScrollView *sv) {
     FRState *st = objc_getAssociatedObject(sv, kFRStateKey);
     if (!st) {
         st = [FRState new];
         st.lastContentH = -1;
+        st.chainContentH = -1;
         objc_setAssociatedObject(sv, kFRStateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return st;
@@ -235,7 +244,6 @@ static void fr_scheduleProbe(UIScrollView *sv, NSTimeInterval delay, NSString *s
 }
 
 // ---- 补货链核心 ----
-// 库存 < 2 屏 → 补拉一次并继续排下一次检查；够 2 屏 / 满 18 次 / 退后台 → 停
 static void fr_bufferStep(UIScrollView *sv, NSString *src) {
     if (!sv) return;
     if (!sv.window) return;                     // 不在前台（退后台/已离开）直接停
@@ -255,16 +263,64 @@ static void fr_bufferStep(UIScrollView *sv, NSString *src) {
         st.emptyWaits = 0;
     }
 
+    // 熔断冷静期内不连击，只等单次重试 / 新 reload / 用户下滑唤醒
+    if (now < st.throttleUntil) return;
+
+    // 追踪本轮补拉是否真正带来内容增长
+    if (st.reviveCount > 0) {
+        if (ch > st.chainContentH + 0.5) {
+            st.chainContentH = ch;
+            st.stagnantRounds = 0;
+            fr_log(@"growth", @{@"content_h": @(ch), @"after_rounds": @(st.reviveCount)});
+        } else if (ch >= st.chainContentH - 0.5) {
+            st.stagnantRounds += 1;
+        } else {
+            // 内容被替换变短，按新基线重新计数
+            st.chainContentH = ch;
+            st.stagnantRounds = 0;
+        }
+    } else {
+        st.chainContentH = ch;
+        st.stagnantRounds = 0;
+    }
+
     if (ch >= fh * FR_BUFFER_SCREENS) {
         // 库存够了，收手
         if (st.reviveCount > 0) {
             fr_log(@"recovered", @{@"content_h": @(ch), @"after_rounds": @(st.reviveCount)});
         }
         st.reviveCount = 0;
+        st.stagnantRounds = 0;
         return;
     }
 
-    if (now - st.lastReviveTime < 1.0) return;  // 硬间隔，防止请求过密
+    // 接口短期不可用时及时止损，避免 18 轮无效 _loadMore 空转耗电
+    if (st.stagnantRounds >= FR_STAGNANT_LIMIT) {
+        st.throttleUntil = now + FR_THROTTLE_COOLDOWN;
+        fr_log(@"throttle", @{@"content_h": @(ch),
+                              @"rounds": @(st.reviveCount),
+                              @"cooldown": @(FR_THROTTLE_COOLDOWN)});
+        st.reviveCount = 0;
+        st.stagnantRounds = 0;
+        __weak UIScrollView *wsv = sv;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FR_THROTTLE_COOLDOWN * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIScrollView *s2 = wsv;
+            if (!s2) return;
+            FRState *st2 = fr_stateFor(s2);
+            st2.chainContentH = s2.contentSize.height;
+            st2.stagnantRounds = 0;
+            fr_bufferStep(s2, @"retry");
+        });
+        return;
+    }
+
+    NSTimeInterval elapsed = now - st.lastReviveTime;
+    if (elapsed < 1.0) {
+        // 不直接 return，重新排一次补足间隔，避免链路偶发断掉
+        fr_scheduleProbe(sv, 1.0 - elapsed, src);
+        return;
+    }
 
     if (st.reviveCount >= FR_MAX_ROUNDS) {
         if (now - st.lastGiveupTime > 8.0) {
@@ -291,7 +347,7 @@ static void fr_bufferStep(UIScrollView *sv, NSString *src) {
     dispatch_once(&once, ^{
         fr_logFile = feedrevive_logPath();
         fr_session = [NSString stringWithFormat:@"%lld", frnow()];
-        fr_log(@"start", @{@"build": @"48"});
+        fr_log(@"start", @{@"build": @"49"});
     });
 }
 
@@ -308,6 +364,8 @@ static void fr_bufferStep(UIScrollView *sv, NSString *src) {
     st.emptyWaits = 0;
     st.bottomSince = 0;
     st.lastContentH = ch;
+    st.throttleUntil = 0;                       // 新 reload 视为数据刷新，解除熔断
+    st.stagnantRounds = 0;
 
     // reload 后 cell 尚未布局(content_h 可能为 0)，0.8s 后复查库存
     fr_scheduleProbe(sv, 0.8, @"reload");
@@ -322,6 +380,8 @@ static void fr_bufferStep(UIScrollView *sv, NSString *src) {
     if (fabs(ch - st.lastContentH) > 0.5) {
         st.lastContentH = ch;
         st.bottomSince = 0;
+        st.stagnantRounds = 0;
+        st.throttleUntil = 0;
     }
 }
 
@@ -339,7 +399,8 @@ static void fr_bufferStep(UIScrollView *sv, NSString *src) {
         st.bottomSince = 0;
         return;
     }
-    if (remain > fh * 0.15 + 40) {
+    // 提前到距底 0.6 屏即开始考虑补货，不必贴到底才请求下一页
+    if (remain > fh * 0.6) {
         st.bottomSince = 0;
         return;
     }
@@ -348,7 +409,7 @@ static void fr_bufferStep(UIScrollView *sv, NSString *src) {
         return;
     }
 
-    // 滑到底后 0.5 秒数据没变 → 立即启动/恢复补货链（不等 v47 的 2.5 秒）
+    // 接近底部 0.5 秒数据没变 → 立即启动/恢复补货链
     if (now - st.bottomSince < 0.5) return;
     if (st.probeScheduled) return;
     if (st.reviveCount >= FR_MAX_ROUNDS) {
