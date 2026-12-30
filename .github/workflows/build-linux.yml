@@ -45,7 +45,9 @@ jobs:
 
       - name: Bump package version
         run: |
-          VERSION="5.2.0-${{ github.run_number }}"
+          # 旧 macOS 流水线已到 -49；新 Linux 流水线 run_number 从 1 重新计数，
+          # 加 49 基线避免出现 -8 这种看起来像降级的版本号
+          VERSION="5.2.0-$((49 + ${{ github.run_number }}))"
           echo "Using version: $VERSION"
           sed -i "s/^Version: .*/Version: ${VERSION}/" control
 
